@@ -4,10 +4,13 @@
 // - Records market quotes at fixed offsets after T and resolves each window's outcome from official settlements.
 import { H, HORIZONS, BTCW, pmSlug, kTicker, round2, mean, upOf } from './util.js';
 import { sourcePlan, fetchAll } from './sources.js';
-import { computeFeatures } from './features.js';
+import { computeFeatures, bars } from './features.js';
 import { predictAll, refitAll } from './model.js';
 
 const QUOTE_OFFS = [10, 30, 60, 120];
+const OKX_BAR = { 'BTC-USDT': 'ox_btc', 'BTC-USDT-SWAP': 'ox_swap', 'ETH-USDT': 'ox_eth', 'SOL-USDT': 'ox_sol' };
+// stream-built bar venue -> the REST source name whose bars it stands in for
+const STREAM_BARS = { ox_btc: 'okx_c_spot', ox_swap: 'okx_c_swap', ox_eth: 'okx_c_eth', ox_sol: 'okx_c_sol', ox_mark: 'okx_c_mark', ox_index: 'okx_c_index' };
 const SNAP_DELAY = 1500;                       // ms after the open: BRTI tick for T-1 s and the closed 1-min bars are in
 const KEEP_BRTI_MEM = 3 * 3600 * 1000;
 const json = (o, code = 200) => new Response(JSON.stringify(o), { status: code, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' } });
@@ -29,6 +32,7 @@ export class Collector {
   constructor(state, env) {
     this.state = state; this.env = env; this.sql = state.storage.sql;
     for (const s of SCHEMA) this.sql.exec(s);
+    try { this.sql.exec('ALTER TABLE flow ADD COLUMN v REAL'); } catch (e) {}          // base-unit volume for stream-built bars
     this.brti = this.sql.exec('SELECT t, v FROM brti WHERE t >= ? ORDER BY t', Date.now() - KEEP_BRTI_MEM).toArray().map(r => [r.t, r.v]);
     this.pm = {}; this.k = {};                 // live quotes from btc-window: pm[slug] = {bid, ask, t}, k[ticker] = {yb, ya, t}
     this.fl = new Map();                       // per-minute flow buckets `${m}|${venue}`
@@ -142,10 +146,21 @@ export class Collector {
     const flow = this.sql.exec('SELECT * FROM flow WHERE m >= ? AND m < ?', T - 3600, T).toArray();
     // Coinbase 1-min bars from the trade stream, if the stream covered the last 2 hours of minutes well enough
     const cbRows = this.sql.exec("SELECT m, o, h, l, c FROM flow WHERE venue = 'cb' AND m >= ? AND m < ? AND c IS NOT NULL ORDER BY m", T - 7200, T).toArray();
-    const cbBars = cbRows.length >= 100 && cbRows[cbRows.length - 1].m === T - 60 ? cbRows.map(r => ({ t: r.m, o: r.o, h: r.h, l: r.l, c: r.c })) : null;
+    const cbBars = cbRows.length >= 30 && cbRows[cbRows.length - 1].m === T - 60 ? cbRows.map(r => ({ t: r.m, o: r.o, h: r.h, l: r.l, c: r.c })) : null;
     const uRows = this.sql.exec("SELECT m, o, h, l, c FROM flow WHERE venue = 'cbu' AND m >= ? AND m < ? AND c IS NOT NULL ORDER BY m", T - 7200, T).toArray();
     const usdtBars = uRows.map(r => ({ t: r.m, o: r.o, h: r.h, l: r.l, c: r.c }));
-    const feats = computeFeatures(T, raw, { live: true, brti: this.brti, flow: flow.filter(r => r.venue !== 'cbu'), mids, cbBars, usdtBars });
+    // OKX bars: REST candles where the request succeeded, stream-built bars (full minutes only) for the rest
+    const sbars = {}, barSrc = {};
+    for (const r of this.sql.exec("SELECT m, venue, o, h, l, c, v FROM flow WHERE venue LIKE 'ox_%' AND m >= ? AND m < ? AND up = 1 AND c IS NOT NULL", T - 310 * 60, T).toArray())
+      (sbars[r.venue] ||= []).push({ t: r.m, o: r.o, h: r.h, l: r.l, c: r.c, v: r.v });
+    const ctxBars = {};
+    for (const [venue, key] of Object.entries(STREAM_BARS)) {
+      const m = new Map((sbars[venue] || []).map(b => [b.t, b])); let nRest = 0;
+      for (const b of bars.okx(raw[key])) { if (b.t + 60 <= T) { m.set(b.t, b); nRest++; } }
+      ctxBars[key] = [...m.values()].sort((a, b) => a.t - b.t); barSrc[key] = [nRest, (sbars[venue] || []).length];
+    }
+    const feats = computeFeatures(T, raw, { live: true, brti: this.brti, flow: flow.filter(r => r.venue === 'cb' || r.venue === 'okx' || r.venue === 'byb'), mids, cbBars, usdtBars, bars: ctxBars });
+    feats._bars = barSrc;
     const src = Object.fromEntries(Object.entries(res).map(([k, v]) => [k, v ? [v.status, v.ms, v.at - T * 1000] : null]));
     if (dry) return { T, feats, src };
     const taken = Date.now();
@@ -302,7 +317,10 @@ export class Collector {
 
   ensureStreams() {
     this.stream('btcw', 'https://btc-window.reloru.workers.dev/api/ws', null, m => this.onBtcw(m), 30000);
-    this.stream('okx', 'https://ws.okx.com:8443/ws/v5/public', ws => ws.send(JSON.stringify({ op: 'subscribe', args: [{ channel: 'liquidation-orders', instType: 'SWAP' }, { channel: 'trades', instId: 'BTC-USDT-SWAP' }, { channel: 'trades', instId: 'BTC-USDT' }] })), m => this.onOkx(m), 60000, 'ping');
+    // OKX trades also build the 1-min bars the features need (OKX's REST candles are often rate-limited at the open)
+    this.stream('okx', 'https://ws.okx.com:8443/ws/v5/public', ws => ws.send(JSON.stringify({ op: 'subscribe', args: [{ channel: 'liquidation-orders', instType: 'SWAP' },
+      ...['BTC-USDT-SWAP', 'BTC-USDT', 'ETH-USDT', 'SOL-USDT'].map(instId => ({ channel: 'trades', instId })),
+      { channel: 'mark-price', instId: 'BTC-USDT-SWAP' }, { channel: 'index-tickers', instId: 'BTC-USDT' }] })), m => this.onOkx(m), 60000, 'ping');
     this.stream('byb', 'https://stream.bybit.com/v5/public/linear', ws => ws.send(JSON.stringify({ op: 'subscribe', args: ['publicTrade.BTCUSDT', 'allLiquidation.BTCUSDT'] })), m => this.onByb(m), 60000, JSON.stringify({ op: 'ping' }));
     // Coinbase's classic ws-feed sends Cloudflare clients heartbeats but no matches; Advanced Trade market_trades works
     this.stream('cb', 'https://advanced-trade-ws.coinbase.com', ws => { ws.send(JSON.stringify({ type: 'subscribe', product_ids: ['BTC-USD', 'USDT-USD'], channel: 'market_trades' })); ws.send(JSON.stringify({ type: 'subscribe', channel: 'heartbeats' })); }, m => this.onCb(m), 60000);
@@ -331,7 +349,7 @@ export class Collector {
 
   bucket(venue, tMs) {
     const m = Math.floor(tMs / 60000) * 60, k = m + '|' + venue;
-    let b = this.fl.get(k); if (!b) { b = { m, venue, tb: 0, ts: 0, n: 0, liq_l: 0, liq_s: 0, o: null, h: null, l: null, c: null }; this.fl.set(k, b); }
+    let b = this.fl.get(k); if (!b) { b = { m, venue, tb: 0, ts: 0, n: 0, liq_l: 0, liq_s: 0, o: null, h: null, l: null, c: null, v: 0 }; this.fl.set(k, b); }
     return b;
   }
 
@@ -339,12 +357,13 @@ export class Collector {
     const cur = Math.floor(now / 60000) * 60;
     for (const [k, b] of this.fl) {
       if (b.m >= cur) continue;
-      const s = this.ws[b.venue === 'cbu' ? 'cb' : b.venue], up = s && s.sock && s.since && s.since <= b.m * 1000 ? 1 : 0;
+      const sv = b.venue === 'cbu' ? 'cb' : b.venue.startsWith('ox_') ? 'okx' : b.venue;
+      const s = this.ws[sv], up = s && s.sock && s.since && s.since <= b.m * 1000 ? 1 : 0;
       // late trades for an already-flushed minute are merged, never overwrite it
-      this.sql.exec(`INSERT INTO flow (m, venue, tb, ts, n, liq_l, liq_s, up, o, h, l, c) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+      this.sql.exec(`INSERT INTO flow (m, venue, tb, ts, n, liq_l, liq_s, up, o, h, l, c, v) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(m, venue) DO UPDATE SET tb = flow.tb + excluded.tb, ts = flow.ts + excluded.ts, n = flow.n + excluded.n, liq_l = flow.liq_l + excluded.liq_l, liq_s = flow.liq_s + excluded.liq_s,
-        o = coalesce(flow.o, excluded.o), h = max(coalesce(flow.h, excluded.h), coalesce(excluded.h, flow.h)), l = min(coalesce(flow.l, excluded.l), coalesce(excluded.l, flow.l)), c = coalesce(excluded.c, flow.c)`,
-        b.m, b.venue, b.tb, b.ts, b.n, b.liq_l, b.liq_s, up, b.o, b.h, b.l, b.c);
+        o = coalesce(flow.o, excluded.o), h = max(coalesce(flow.h, excluded.h), coalesce(excluded.h, flow.h)), l = min(coalesce(flow.l, excluded.l), coalesce(excluded.l, flow.l)), c = coalesce(excluded.c, flow.c), v = coalesce(flow.v, 0) + coalesce(excluded.v, 0)`,
+        b.m, b.venue, b.tb, b.ts, b.n, b.liq_l, b.liq_s, up, b.o, b.h, b.l, b.c, b.v || 0);
       this.fl.delete(k);
     }
     // a connected venue with no trades in a closed minute still gets a row, so coverage is measurable
@@ -371,12 +390,22 @@ export class Collector {
     const cut = Date.now() - KEEP_BRTI_MEM; let i = 0; while (i < this.brti.length && this.brti[i][0] < cut) i++; if (i) this.brti.splice(0, i);
   }
 
+  ohlc(venue, tMs, px, vol) {
+    const b = this.bucket(venue, tMs);
+    if (b.o == null) b.o = px; b.h = b.h == null ? px : Math.max(b.h, px); b.l = b.l == null ? px : Math.min(b.l, px); b.c = px;
+    if (vol) b.v = (b.v || 0) + vol; b.n++;
+  }
+
   onOkx(m) {
     if (!m.arg || !m.data) return;
     if (m.arg.channel === 'trades') for (const t of m.data) {
+      const bv = OKX_BAR[t.instId]; if (bv) this.ohlc(bv, +t.ts, +t.px, +t.sz);
+      if (t.instId !== 'BTC-USDT-SWAP' && t.instId !== 'BTC-USDT') continue;
       const usd = +t.sz * (t.instId === 'BTC-USDT-SWAP' ? 0.01 : 1) * +t.px, b = this.bucket('okx', +t.ts);
       if (t.side === 'buy') b.tb += usd; else b.ts += usd; b.n++;
-    } else if (m.arg.channel === 'liquidation-orders') for (const d of m.data) {
+    } else if (m.arg.channel === 'mark-price') { for (const x of m.data) this.ohlc('ox_mark', +x.ts, +x.markPx, 0); }
+    else if (m.arg.channel === 'index-tickers') { for (const x of m.data) this.ohlc('ox_index', +x.ts, +x.idxPx, 0); }
+    else if (m.arg.channel === 'liquidation-orders') for (const d of m.data) {
       if (d.instId !== 'BTC-USDT-SWAP' && d.instId !== 'BTC-USD-SWAP') continue;
       for (const x of d.details || []) {
         const usd = d.instId === 'BTC-USD-SWAP' ? +x.sz * 100 : +x.sz * 0.01 * +x.bkPx, b = this.bucket('okx', +x.ts);
