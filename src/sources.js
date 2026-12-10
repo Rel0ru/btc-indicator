@@ -49,8 +49,9 @@ export function sourcePlan(T) {
     okx_opt_oi: { url: `${okx}/public/open-interest?instType=OPTION&instFamily=BTC-USD` },
     byb_opt: { url: `${byb}/tickers?category=option&baseCoin=BTC` },
     // 1-minute bars
-    cb_btc: { url: cb('BTC-USD', 300) },        // Coinbase REST bars lag ~3 min; live Coinbase bars come from the trade stream
-    cb_usdt: { url: cb('USDT-USD', 120) },
+    // Coinbase REST bars lag ~3 min and Workers mostly get 429: live Coinbase BTC-USD and USDT-USD bars come from the
+    // trade stream; this REST read is a fallback only, without retries
+    cb_usdt: { url: cb('USDT-USD', 120), retries: 0 },
     krk_usdt: { url: 'https://api.kraken.com/0/public/Ticker?pair=USDTZUSD' },
     okx_c_eth: { url: `${okx}/market/candles?instId=ETH-USDT&bar=1m&limit=300` },
     okx_c_sol: { url: `${okx}/market/candles?instId=SOL-USDT&bar=1m&limit=300` },
@@ -77,7 +78,7 @@ export async function fetchAll(plan, { timeoutMs = 8000, retries = 3 } = {}) {
   const out = {};
   await Promise.all(Object.entries(plan).map(async ([name, s]) => {
     let last = null;
-    for (let a = 0; a <= retries; a++) {
+    for (let a = 0; a <= (s.retries ?? retries); a++) {
       if (a) await new Promise(r => setTimeout(r, 250 * a + Math.random() * 250));   // shared egress IPs hit 429s: back off
       const at = Date.now();
       try {

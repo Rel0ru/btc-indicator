@@ -143,7 +143,9 @@ export class Collector {
     // Coinbase 1-min bars from the trade stream, if the stream covered the last 2 hours of minutes well enough
     const cbRows = this.sql.exec("SELECT m, o, h, l, c FROM flow WHERE venue = 'cb' AND m >= ? AND m < ? AND c IS NOT NULL ORDER BY m", T - 7200, T).toArray();
     const cbBars = cbRows.length >= 100 && cbRows[cbRows.length - 1].m === T - 60 ? cbRows.map(r => ({ t: r.m, o: r.o, h: r.h, l: r.l, c: r.c })) : null;
-    const feats = computeFeatures(T, raw, { live: true, brti: this.brti, flow, mids, cbBars });
+    const uRows = this.sql.exec("SELECT m, o, h, l, c FROM flow WHERE venue = 'cbu' AND m >= ? AND m < ? AND c IS NOT NULL ORDER BY m", T - 7200, T).toArray();
+    const usdtBars = uRows.map(r => ({ t: r.m, o: r.o, h: r.h, l: r.l, c: r.c }));
+    const feats = computeFeatures(T, raw, { live: true, brti: this.brti, flow: flow.filter(r => r.venue !== 'cbu'), mids, cbBars, usdtBars });
     const src = Object.fromEntries(Object.entries(res).map(([k, v]) => [k, v ? [v.status, v.ms, v.at - T * 1000] : null]));
     if (dry) return { T, feats, src };
     const taken = Date.now();
@@ -303,7 +305,7 @@ export class Collector {
     this.stream('okx', 'https://ws.okx.com:8443/ws/v5/public', ws => ws.send(JSON.stringify({ op: 'subscribe', args: [{ channel: 'liquidation-orders', instType: 'SWAP' }, { channel: 'trades', instId: 'BTC-USDT-SWAP' }, { channel: 'trades', instId: 'BTC-USDT' }] })), m => this.onOkx(m), 60000, 'ping');
     this.stream('byb', 'https://stream.bybit.com/v5/public/linear', ws => ws.send(JSON.stringify({ op: 'subscribe', args: ['publicTrade.BTCUSDT', 'allLiquidation.BTCUSDT'] })), m => this.onByb(m), 60000, JSON.stringify({ op: 'ping' }));
     // Coinbase's classic ws-feed sends Cloudflare clients heartbeats but no matches; Advanced Trade market_trades works
-    this.stream('cb', 'https://advanced-trade-ws.coinbase.com', ws => { ws.send(JSON.stringify({ type: 'subscribe', product_ids: ['BTC-USD'], channel: 'market_trades' })); ws.send(JSON.stringify({ type: 'subscribe', channel: 'heartbeats' })); }, m => this.onCb(m), 60000);
+    this.stream('cb', 'https://advanced-trade-ws.coinbase.com', ws => { ws.send(JSON.stringify({ type: 'subscribe', product_ids: ['BTC-USD', 'USDT-USD'], channel: 'market_trades' })); ws.send(JSON.stringify({ type: 'subscribe', channel: 'heartbeats' })); }, m => this.onCb(m), 60000);
   }
 
   stream(name, url, onOpen, onMsg, staleMs, ping) {
@@ -337,7 +339,7 @@ export class Collector {
     const cur = Math.floor(now / 60000) * 60;
     for (const [k, b] of this.fl) {
       if (b.m >= cur) continue;
-      const s = this.ws[b.venue], up = s && s.sock && s.since && s.since <= b.m * 1000 ? 1 : 0;
+      const s = this.ws[b.venue === 'cbu' ? 'cb' : b.venue], up = s && s.sock && s.since && s.since <= b.m * 1000 ? 1 : 0;
       // late trades for an already-flushed minute are merged, never overwrite it
       this.sql.exec(`INSERT INTO flow (m, venue, tb, ts, n, liq_l, liq_s, up, o, h, l, c) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(m, venue) DO UPDATE SET tb = flow.tb + excluded.tb, ts = flow.ts + excluded.ts, n = flow.n + excluded.n, liq_l = flow.liq_l + excluded.liq_l, liq_s = flow.liq_s + excluded.liq_s,
@@ -395,7 +397,10 @@ export class Collector {
       if (ev.type !== 'update') continue;                               // the snapshot on subscribe would double count
       const ts = (ev.trades || []).slice().sort((a, b) => +a.trade_id - +b.trade_id);
       for (const t of ts) {
-        const px = +t.price, usd = +t.size * px, b = this.bucket('cb', Date.parse(t.time));
+        const px = +t.price, usd = +t.size * px;
+        if (t.product_id === 'USDT-USD') { const u = this.bucket('cbu', Date.parse(t.time)); if (u.o == null) u.o = px; u.h = u.h == null ? px : Math.max(u.h, px); u.l = u.l == null ? px : Math.min(u.l, px); u.c = px; u.n++; continue; }
+        if (t.product_id && t.product_id !== 'BTC-USD') continue;
+        const b = this.bucket('cb', Date.parse(t.time));
         if (t.side === 'SELL') b.tb += usd; else b.ts += usd; b.n++;  // Coinbase reports the maker side (checked against ws-feed)
         if (b.o == null) b.o = px; b.h = b.h == null ? px : Math.max(b.h, px); b.l = b.l == null ? px : Math.min(b.l, px); b.c = px;
       }

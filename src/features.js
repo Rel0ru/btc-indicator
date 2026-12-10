@@ -122,7 +122,7 @@ export function computeFeatures(T, raw, ctx = {}) {
   if (btc.length < 120) btc = closed(B('okx_c_swap', bars.okx), T);
   // live without stream bars: no Coinbase closes at all (the REST bars for the last minutes are stale placeholders)
   const cb = closed(ctx.live ? (ctx.cbBars || []) : B('cb_btc', bars.coinbase), T);
-  const usdt = closed(B('cb_usdt', bars.coinbase), T);
+  const usdt = closed(ctx.live && ctx.usdtBars && ctx.usdtBars.length ? ctx.usdtBars : B('cb_usdt', bars.coinbase), T);
   let usd = lastBy(usdt, T - 300);                                     // USDT/USD as of 5 min before the open (REST lag-safe)
   if (!isNum(usd)) usd = tryf(() => { const r = g('krk_usdt').result; return +r[Object.keys(r)[0]].c[0]; });
   const sig = sigma1m(btc, T);
