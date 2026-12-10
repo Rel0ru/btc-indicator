@@ -32,6 +32,8 @@ const raw = { okx_c_spot: { data: rows.slice().reverse() } };
 const f = computeFeatures(T, raw, {});
 assert.ok(f.b_r60z > 0 && f.b_r240z > 0, 'uptrend z-scores positive');
 assert.equal(f.c_us_cash, 1);            // 15:00 ET on a Thursday
+assert.equal(f.p_usdt, null);            // no USDT/USD source: missing, not -10000
+assert.equal(f.d_okx_basis_d60, null);
 
 // model: recovers a planted signal and stays near 0.5 on noise
 let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
