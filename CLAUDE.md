@@ -8,13 +8,16 @@ calibration record. README.md documents data sources, the settlement rule, the m
 
 - `src/worker.js`: routes `/api/*` to the DO (`idFromName('main')`, `locationHint: 'weur'`), cron every minute pings it.
 - `src/collector.js`: DO. Alarm scheduler (snapshot at T+1.5 s for every 5-min open T, quotes at +10/30/60/120 s,
-  minute housekeeping: flow flush, outcome resolution, hourly refit at minute 7). Sockets: btc-window `/api/ws`
+  minute housekeeping: flow flush, outcome resolution). Hourly refit: 12 jobs (3 horizons × 4 kinds) queued at minute
+  6, one per minute at 60-180 s into a 5-min block; each logs rows, features and milliseconds to `log` (kind `fit`).
+  Training data is streamed from SQLite into typed columns, capped at 120 days. Sockets: btc-window `/api/ws`
   (BRTI, PM/Kalshi quotes), OKX, Bybit, Coinbase. SQLite tables: `brti`, `snaps`, `windows`, `quotes`, `preds`,
   `flow`, `models`, `log`.
 - `src/sources.js`: REST inputs per snapshot. `src/features.js`: feature definitions shared by live and backfill.
   `src/model.js`: logistic regression, walk-forward refits. `src/util.js`: slugs/tickers, settlement rule.
 - `public/index.html`: the whole page (inline CSS/JS).
-- `scripts/download.mjs`, `scripts/build.mjs`: backfill. `scripts/check.mjs`: checks.
+- `scripts/outcomes.py`, `scripts/kalshi_candles.py`, `scripts/download.mjs`, `scripts/build.mjs`: backfill.
+  `scripts/seed_okx_bars.mjs`: refill stream-built OKX bars. `scripts/check.mjs`: checks.
 
 ## Rules of this repo
 
@@ -28,7 +31,7 @@ calibration record. README.md documents data sources, the settlement rule, the m
 - Coinbase REST 1-min candles lag ~3 min and Coinbase often returns 429 to Workers; live Coinbase BTC-USD and USDT-USD
   bars come from the Advanced Trade stream (`flow` venues `cb`, `cbu`; the classic ws-feed sends Workers no matches).
   OKX REST candles are often 429 too: OKX bars are also built from its trade/mark/index streams (`ox_*`) and merged
-  with REST bars. After a long outage, seed `ox_*` rows from OKX history candles via `/api/admin/exec`.
+  with REST bars. After a long outage, seed `ox_*` rows with `node scripts/seed_okx_bars.mjs <url> <ADMIN_TOKEN>`.
   Yahoo futures bars lag ~10 min; their features end 15 min before T.
 - A new deploy reaches the DO when it restarts, usually within a few minutes. `git stash` fails in this SHA-256 repo;
   move uncommitted work with `git diff > file` / `git apply`.

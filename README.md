@@ -50,7 +50,8 @@ Kalshi, then the archived BRTI ticks.
 ## Model
 
 `src/model.js`: L2-regularised logistic regression, one per horizon, refit every hour on windows that have
-already settled (walk-forward; each prediction is stored once when issued and never rewritten). The penalty is
+already settled (walk-forward; each prediction is stored once when issued and never rewritten), on at most the last
+120 days. The penalty is
 picked by forward-chaining validation (fit on the earlier part of the training rows, score the next block) with the
 one-standard-error rule, and when no penalty beats a flat 50 % in validation the model outputs exactly 50 %.
 Sample weights have a 45-day half-life; the intercept is penalised too, so a sample's trend is not carried forward.
@@ -84,6 +85,8 @@ flow and liquidations, options, OKX/Bybit positioning, Kalshi's ladder) are test
 
 ## Backfill
 
+`scripts/outcomes.py` reads settled Kalshi KXBTC15M markets and Polymarket US windows through btc-window's API;
+`scripts/kalshi_candles.py` reads Kalshi's price 60 s after each historical 15m open (the replay's market comparison);
 `scripts/download.mjs` downloads historical bars and funding series; `scripts/build.mjs` assembles outcomes
 (Kalshi from 2026-10-03, Polymarket US 5m from 2026-10-22, 15m/1h from 2026-09-22), computes the `base` features
 at every historical open with the same `computeFeatures()`, runs a walk-forward replay (fit on windows settled
