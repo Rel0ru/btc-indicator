@@ -55,7 +55,11 @@ picked by forward-chaining validation (fit on the earlier part of the training r
 one-standard-error rule, and when no penalty beats a flat 50 % in validation the model outputs exactly 50 %.
 Sample weights have a 45-day half-life; the intercept is penalised too, so a sample's trend is not carried forward.
 
-The indicator uses only off-market inputs; BTC's own price path is excluded (`PRICE_PATH` in `src/features.js`).
+The indicator uses only off-market inputs. BTC's own price path is excluded (`PRICE_PATH` in `src/features.js`), and
+so are ETH and SOL returns and mid-window Polymarket prices: in the replay, the first off-market 5m model's whole edge
+came from ETH/SOL 5-minute returns, which track BTC's last-minute drift against the strike. That change took effect
+at about 22:30 UTC on 2026-12-10; live predictions issued 21:40–22:30 used the earlier definition and are kept as
+issued.
 
 | Kind | Inputs | Starts |
 | --- | --- | --- |
@@ -71,9 +75,12 @@ Walk-forward replay on the backfill (2026-09-22 → 2026-12-10, Brier score, alw
 
 | Horizon | Windows | Indicator (`base`) | Reference (`base_px`) |
 | --- | --- | --- | --- |
-| 5m | 13,666 | 0.24961 (52.1 % of calls right) | 0.24408 (56.4 %) |
-| 15m | 7,096 | 0.25002 (flat 50 % most days) | 0.24936 |
-| 1h | 1,560 | 0.25001 (flat 50 %) | 0.25019 |
+| 5m | 13,666 | 0.24986 (maximum shrinkage: about 50 %) | 0.24408 (56.4 % of calls right) |
+| 15m | 7,096 | 0.25000 (flat 50 %) | 0.24936 (53.0 %) |
+| 1h | 1,560 | 0.25000 (flat 50 %) | 0.25019 (flat) |
+
+The historical off-market inputs show no detectable edge at the open. The live-only inputs (order books, streamed
+flow and liquidations, options, OKX/Bybit positioning, Kalshi's ladder) are tested as live windows accumulate.
 
 ## Backfill
 

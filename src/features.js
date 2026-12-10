@@ -273,6 +273,9 @@ function ladderMedian(ev, S) {
 
 // which features the base model may use: the ones computable from historical bars and funding history
 // (OKX's 5-minute open-interest, taker-volume and long/short series only reach back 2-4 days, so they are live-only)
-// BTC's own price path (what the market itself watches): excluded from the primary, off-market models
-export const PRICE_PATH = /^(b_|z_)/;
+// BTC's own price path (what the market itself watches): excluded from the primary, off-market models. ETH/SOL
+// returns and mid-window Polymarket prices count as price path too: in the replay the off-market 5m edge came entirely
+// from ETH/SOL 5-min returns (they track BTC's last-minute drift against the strike), and a window's price mostly
+// encodes BRTI against its strike. Relative moves (x_ethbtc_*) stay off-market.
+export const PRICE_PATH = /^(b_|z_|x_(eth|sol)_r|m_pm_)/;
 export const BACKFILLABLE = /^(c_|b_|x_(eth|sol)_|x_ethbtc|x_(nq|es|dxy)_|p_(bfx|okxusdt|upbit|usdt)|d_okx_(basis|swapprem|vol5|fund_last)|d_hl_fund_last|d_bfx_lsr)/;
