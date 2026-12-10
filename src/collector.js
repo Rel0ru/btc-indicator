@@ -46,7 +46,8 @@ export class Collector {
     const url = new URL(req.url), p = url.pathname;
     this.ensureAlarm(); this.ensureStreams();
     try {
-      if (p === '/api/ping') return json({ ok: true, streams: this.streamStatus() });
+      if (p === '/api/ping') return json({ ok: true, build: this.env.BUILD || null, streams: this.streamStatus() });
+      if (p === '/api/models') return json(Object.fromEntries(Object.entries(this.models).map(([h, ks]) => [h, Object.fromEntries(Object.entries(ks).map(([k, m]) => [k, { n: m.n, fittedAt: m.fittedAt, lambda: m.lambda, noEdge: !!m.noEdge, cvEdge: m.cvEdge, cvEdgeSE: m.cvEdgeSE, coef: m.names.map((nm, j) => [nm, Math.round(m.beta[j + 1] * 1e4) / 1e4]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])) }]))])));
       if (p === '/api/live') return json(this.live());
       if (p === '/api/windows') return json(this.windowsList(url.searchParams.get('h') || '15m', Math.min(+url.searchParams.get('n') || 50, 2000), url.searchParams.get('origin')));
       if (p === '/api/record') return json(this.record(url.searchParams.get('origin') || 'live'));
@@ -256,7 +257,7 @@ export class Collector {
 
   // ---------------- read APIs ----------------
   live() {
-    const now = Date.now() / 1000, out = { now: Date.now(), brti: this.brti[this.brti.length - 1] || null, streams: this.streamStatus(), horizons: {} };
+    const now = Date.now() / 1000, out = { now: Date.now(), build: this.env.BUILD || null, brti: this.brti[this.brti.length - 1] || null, streams: this.streamStatus(), horizons: {} };
     for (const h of HORIZONS) {
       const L = H[h], start = Math.floor(now / L) * L;
       const w = this.sql.exec('SELECT * FROM windows WHERE h = ? AND start = ?', h, start).toArray()[0] || null;
@@ -268,6 +269,7 @@ export class Collector {
     const s = this.sql.exec('SELECT t, taken_at, src, late FROM snaps ORDER BY t DESC LIMIT 1').toArray()[0];
     if (s) { const src = JSON.parse(s.src); out.lastSnap = { t: s.t, takenAt: s.taken_at, late: s.late, ok: Object.values(src).filter(v => v && v[0] >= 200 && v[0] < 300).length, total: Object.keys(src).length, failed: Object.entries(src).filter(([, v]) => !v || v[0] < 200 || v[0] >= 300).map(([k, v]) => k + ':' + (v ? v[0] : 'x')) }; }
     out.counts = this.sql.exec("SELECT h, origin, count(*) n, sum(up IS NOT NULL) resolved FROM windows GROUP BY h, origin").toArray();
+    out.firstOpen = (this.sql.exec("SELECT min(t) t FROM snaps WHERE origin = 'live'").toArray()[0] || {}).t || null;
     return out;
   }
 

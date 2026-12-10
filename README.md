@@ -46,11 +46,29 @@ Kalshi, then the archived BRTI ticks.
 
 `src/model.js`: L2-regularised logistic regression, one per horizon, refit every hour on windows that have
 already settled (walk-forward; each prediction is stored once when issued and never rewritten). The penalty is
-chosen by forward-chaining validation over the training rows, with a 45-day half-life on sample weights.
+picked by forward-chaining validation (fit on the earlier part of the training rows, score the next block) with the
+one-standard-error rule, and when no penalty beats a flat 50 % in validation the model outputs exactly 50 %.
+Sample weights have a 45-day half-life; the intercept is penalised too, so a sample's trend is not carried forward.
 
-- `base` uses features that also exist historically (bars, funding history, Bitfinex positions, clock).
-- `full` adds the live-only inputs (books, options, streamed flow and liquidations, OKX/Bybit positioning,
-  related prediction markets) once 400 live windows of that horizon have settled.
+The indicator uses only off-market inputs; BTC's own price path is excluded (`PRICE_PATH` in `src/features.js`).
+
+| Kind | Inputs | Starts |
+| --- | --- | --- |
+| `base` (indicator) | backfillable off-market inputs: funding history, Bitfinex positions, premiums, ETH/SOL/futures/dollar, clock | now (backfill) |
+| `full` (indicator) | adds live-only inputs: books, options, streamed flow and liquidations, OKX/Bybit positioning, Kalshi ladder, mid-window Polymarket prices | after 400 live windows of the horizon |
+| `base_px`, `full_px` (reference) | the same plus BTC's price path: returns, volatility, last-minute drift vs the 60-s strike, BRTI vs strike | same |
+
+The reference models show how much of an edge is settlement mechanics: the strike is the 60-second average
+before the open, so BTC's last-minute drift already tilts the outcome, and that tilt is what moves the market off
+50 % at the open.
+
+Walk-forward replay on the backfill (2026-09-22 → 2026-12-10, Brier score, always-50 % = 0.25000):
+
+| Horizon | Windows | Indicator (`base`) | Reference (`base_px`) |
+| --- | --- | --- | --- |
+| 5m | 13,666 | 0.24961 (52.1 % of calls right) | 0.24408 (56.4 %) |
+| 15m | 7,096 | 0.25002 (flat 50 % most days) | 0.24936 |
+| 1h | 1,560 | 0.25001 (flat 50 %) | 0.25019 |
 
 ## Backfill
 
