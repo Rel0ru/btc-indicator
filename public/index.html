@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>BTC Window Indicator</title>
+<meta name="description" content="Own probability of Up for Kalshi and Polymarket BTC up/down windows, next to the market, with a calibration record.">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#14171c;--mute:#5d6673;--line:#e2e5ea;--up:#0f8a4b;--down:#c2352b;--acc:#2f5bd3;--warn:#a86400;--chip:#eef1f6}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1116;--card:#161a21;--ink:#e7eaf0;--mute:#97a0ad;--line:#262c36;--up:#3cc47e;--down:#ef6b5f;--acc:#7a9cff;--warn:#e0a640;--chip:#1e242d}}
+:root[data-theme="dark"]{--bg:#0e1116;--card:#161a21;--ink:#e7eaf0;--mute:#97a0ad;--line:#262c36;--up:#3cc47e;--down:#ef6b5f;--acc:#7a9cff;--warn:#e0a640;--chip:#1e242d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:max(12px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+h1{font-size:18px;margin:0}
+h2{font-size:15px;margin:22px 0 8px}
+.top{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}
+.status{color:var(--mute);font-size:12px}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin:0 3px 0 8px;background:var(--mute)}
+.dot.ok{background:var(--up)}.dot.bad{background:var(--down)}
+.cards{display:grid;grid-template-columns:1fr;gap:12px;margin-top:12px}
+@media(min-width:900px){.cards{grid-template-columns:repeat(3,1fr)}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+.card .hd{display:flex;justify-content:space-between;align-items:baseline}
+.card .hd b{font-size:16px}
+.mute{color:var(--mute)}
+.small{font-size:12px}
+.big{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+.big div{background:var(--chip);border-radius:10px;padding:10px}
+.big .lbl{font-size:11px;color:var(--mute);text-transform:uppercase;letter-spacing:.04em}
+.big .val{font-size:28px;font-weight:650;font-variant-numeric:tabular-nums}
+.row{display:flex;justify-content:space-between;gap:8px;padding:3px 0;font-variant-numeric:tabular-nums}
+.up{color:var(--up)}.down{color:var(--down)}.warn{color:var(--warn)}
+.drivers{margin-top:8px;font-size:12px}
+.drivers .bar{height:6px;border-radius:3px;background:var(--line);position:relative;margin:2px 0 6px}
+.drivers .bar i{position:absolute;top:0;bottom:0;border-radius:3px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:12.5px}
+th,td{padding:5px 6px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--mute);font-weight:500}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.tabs button{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:16px;padding:5px 12px;font:inherit;cursor:pointer}
+.tabs button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;background:var(--card);border:1px solid var(--line);border-radius:12px}
+.recgrid{display:grid;grid-template-columns:1fr;gap:12px}
+@media(min-width:900px){.recgrid{grid-template-columns:repeat(3,1fr)}}
+svg text{fill:var(--mute);font-size:10px}
+.note{color:var(--mute);font-size:12px;max-width:900px}
+.pill{display:inline-block;padding:1px 7px;border-radius:9px;background:var(--chip);font-size:11px;color:var(--mute)}
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>BTC Window Indicator</h1>
+  <div class="status" id="status">connecting…</div>
+</div>
+<div class="cards" id="cards"></div>
+
+<h2>Recent windows</h2>
+<div class="tabs" id="wtabs"></div>
+<div class="scroll"><table id="wtable"></table></div>
+
+<h2>Record: does it come true at the rate it claims?</h2>
+<div class="tabs" id="rtabs"></div>
+<div id="rsum" class="note"></div>
+<div class="recgrid" id="rec"></div>
+
+<h2>How it works</h2>
+<div class="note" id="about">
+<p>At each window's open (every 5 minutes for 5m, every 15 for 15m, hourly for 1h) the collector snapshots about 50 inputs the market's own quotes do not contain: perpetual funding and basis on OKX, Bybit, Hyperliquid, Bitfinex, Gate and BingX; liquidations and taker trade flow streamed from OKX, Bybit and Coinbase; options positioning (implied volatility, 25-delta risk reversal, put/call open interest, dealer gamma, max pain) from OKX and Bybit; order-book imbalance on eight venues; Coinbase premiums against Bitfinex, OKX and Upbit; ETH, SOL, Nasdaq and S&amp;P futures and the dollar index; the clock; and Kalshi's hourly BTC price ladder. Every raw response is archived.</p>
+<p>The indicator is a regularised logistic regression per horizon, refit every hour on windows that have already settled, so each probability is made from the past only and is stored when issued. <b>base</b> uses inputs that also exist in history (backfilled from 2026-09-22); <b>full</b> adds the live-only inputs once 400 live windows have settled. Outcomes come from the Kalshi and Polymarket US settlements (60-second BRTI average before close ≥ the one before open).</p>
+<p>"Market" is the Polymarket US mid (Kalshi for 15m when Polymarket is missing) at the moment the indicator is issued, a few seconds after the open. Brier score: lower is better; always saying 50% scores 0.25. Replay rows are walk-forward predictions on backfilled windows, not live calls.</p>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const HS = ['5m', '15m', '1h'];
+const pct = (p, d = 1) => p == null || !isFinite(p) ? '–' : (p * 100).toFixed(d) + '%';
+const usd = v => v == null ? '–' : '$' + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const tm = s => new Date(s * 1000).toISOString().slice(11, 16);
+const mid = (b, a) => b != null && a != null ? (b + a) / 2 : null;
+let state = { live: null, wh: '5m', rorigin: 'live' };
+
+const NAMES = {
+  b_r1z: 'BTC 1-min return', b_r5z: 'BTC 5-min return', b_r15z: 'BTC 15-min return', b_r60z: 'BTC 1-h return', b_r240z: 'BTC 4-h return',
+  b_lsig: 'BTC volatility level', b_vr30: 'Recent vs 4-h volatility', b_vol5: 'Volume surge (5 min)', b_rng60: 'Position in 1-h range', b_mech: 'Last-minute drift vs average', b_since_h: 'Return since the hour began',
+  z_mech_brti: 'BRTI vs strike at open', z_brti_cb: 'BRTI vs Coinbase',
+  d_okx_basis: 'OKX perp basis', d_okx_basis_d60: 'OKX basis change (1 h)', d_okx_swapprem: 'OKX perp premium', d_okx_fund: 'OKX funding', d_okx_fund_last: 'OKX last funding', d_fund_mean: 'Mean funding (6 venues)',
+  d_hl_fund_last: 'Hyperliquid funding', d_hl_prem: 'Hyperliquid premium', d_bfx_lsr: 'Bitfinex margin long/short', d_bfx_lsr_d60: 'Bitfinex long/short change',
+  d_okx_oi_d5: 'OKX open interest (5 min)', d_okx_oi_d60: 'OKX open interest (1 h)', d_okx_taker5: 'OKX taker buy/sell (5 min)', d_okx_ls: 'OKX account long/short',
+  p_bfx: 'Bitfinex premium', p_okxusdt: 'OKX (USDT) premium', p_upbit: 'Upbit (Korea) premium', p_usdt: 'USDT/USD', p_bfx_d60: 'Bitfinex premium change',
+  x_eth_r15z: 'ETH 15-min return', x_eth_r60z: 'ETH 1-h return', x_sol_r15z: 'SOL 15-min return', x_nq_r15: 'Nasdaq futures 15 min', x_nq_r60: 'Nasdaq futures 1 h', x_es_r60: 'S&P futures 1 h', x_dxy_r60: 'Dollar index 1 h',
+  f_tak1: 'Taker flow (1 min)', f_tak5: 'Taker flow (5 min)', f_tak15: 'Taker flow (15 min)', f_liq15_net: 'Liquidations net (15 min)', f_liq60_net: 'Liquidations net (1 h)',
+  o_all_imb10: 'Book imbalance ±10 bps', o_all_imb25: 'Book imbalance ±25 bps', o_all_imb50: 'Book imbalance ±50 bps',
+  v_byb_rr25: '25Δ risk reversal', v_byb_iv_front: 'Front implied vol', v_byb_pcr: 'Put/call open interest', v_byb_lgex: 'Dealer gamma', v_byb_maxpain_bps: 'Max pain vs spot', v_iv_vs_rv: 'Implied vs realised vol',
+  m_ladder_bps: 'Kalshi hourly ladder median', m_pm_1h: 'Polymarket 1h price', m_pm_15m: 'Polymarket 15m price',
+  c_hod_sin: 'Time of day', c_hod_cos: 'Time of day', c_wkend: 'Weekend', c_us_cash: 'US stock hours', c_fund_min: 'Time to funding', c_min_in_hour: 'Minute of hour',
+};
+const GROUP = k => ({ b: 'BTC price', z: 'BRTI', d: 'Derivatives', p: 'Premiums', x: 'Related markets', f: 'Flow/liquidations', o: 'Order books', v: 'Options', m: 'Prediction markets', c: 'Clock' })[k[0]] || '';
+const nm = k => NAMES[k] || k.replace(/_/g, ' ');
+
+function pickPred(preds) { const by = Object.fromEntries((preds || []).map(p => [p.model, p])); return by.full || by.base || null; }
+
+function card(h, v, now) {
+  const w = v.window || {}, pr = pickPred(v.preds), q0 = (v.quotes || []).find(q => q.off === 0) || (v.quotes || [])[0];
+  const mOpen = q0 ? (mid(q0.pm_bid, q0.pm_ask) ?? mid(q0.k_bid, q0.k_ask)) : null;
+  const mNow = v.pmNow ? mid(v.pmNow.bid, v.pmNow.ask) : (v.kNow ? mid(v.kNow.bid, v.kNow.ask) : null);
+  const strike = w.strike_pm ?? w.strike_brti, brti = state.live.brti ? state.live.brti[1] : null;
+  const left = Math.max(0, v.end - now), mm = Math.floor(left / 60), ss = Math.floor(left % 60);
+  const diff = strike != null && brti != null ? brti - strike : null;
+  const edge = pr && mOpen != null ? pr.p - mOpen : null;
+  let drivers = '';
+  if (pr && pr.info && pr.info.top) {
+    const mx = Math.max(...pr.info.top.map(t => Math.abs(t[1])), 0.01);
+    drivers = '<div class="drivers"><div class="mute">Top drivers (log-odds)</div>' + pr.info.top.slice(0, 5).map(([k, c]) =>
+      `<div class="row"><span>${nm(k)} <span class="pill">${GROUP(k)}</span></span><span class="${c > 0 ? 'up' : 'down'}">${c > 0 ? '+' : ''}${c.toFixed(3)}</span></div>
+       <div class="bar"><i style="left:${c > 0 ? 50 : 50 - Math.abs(c) / mx * 50}%;width:${Math.abs(c) / mx * 50}%;background:${c > 0 ? 'var(--up)' : 'var(--down)'}"></i></div>`).join('') + '</div>';
+  }
+  const kOpen = q0 && q0.k_bid != null ? mid(q0.k_bid, q0.k_ask) : null;
+  return `<div class="card">
+    <div class="hd"><b>${h} window</b><span class="mute">${tm(v.start)}–${tm(v.end)} UTC · ${mm}:${String(ss).padStart(2, '0')} left</span></div>
+    <div class="big">
+      <div><div class="lbl">Indicator P(Up)</div><div class="val ${pr ? (pr.p >= 0.5 ? 'up' : 'down') : ''}">${pr ? pct(pr.p) : '–'}</div><div class="small mute">${pr ? 'model ' + pr.model + ' · n=' + (pr.info.n || '?') : 'no model yet'}</div></div>
+      <div><div class="lbl">Market at open</div><div class="val">${pct(mOpen)}</div><div class="small mute">${edge != null ? 'gap ' + (edge >= 0 ? '+' : '') + (edge * 100).toFixed(1) + ' pts' : (kOpen != null ? 'Kalshi ' + pct(kOpen) : '&nbsp;')}</div></div>
+    </div>
+    <div class="row"><span class="mute">Price to beat</span><span>${usd(strike)}</span></div>
+    <div class="row"><span class="mute">BRTI now</span><span class="${diff == null ? '' : diff >= 0 ? 'up' : 'down'}">${usd(brti)} ${diff == null ? '' : '(' + (diff >= 0 ? '+' : '') + diff.toFixed(2) + ')'}</span></div>
+    <div class="row"><span class="mute">Market now${h === '15m' && v.kNow ? ' (PM / Kalshi)' : ''}</span><span>${pct(mNow)}${h === '15m' && v.kNow ? ' / ' + pct(mid(v.kNow.bid, v.kNow.ask)) : ''}</span></div>
+    ${drivers}
+  </div>`;
+}
+
+function renderLive() {
+  const L = state.live; if (!L) return;
+  const now = Date.now() / 1000;
+  $('#cards').innerHTML = HS.map(h => card(h, L.horizons[h], now)).join('');
+  const st = L.streams || {}, names = { btcw: 'BRTI', okx: 'OKX', byb: 'Bybit', cb: 'Coinbase' };
+  const sn = L.lastSnap;
+  $('#status').innerHTML = Object.entries(names).map(([k, n]) => `<span class="dot ${st[k] && st[k].up ? 'ok' : 'bad'}"></span>${n}`).join('') +
+    (sn ? ` · last snapshot ${tm(sn.t)} UTC, ${sn.ok}/${sn.total} inputs` : '');
+}
+
+async function pollLive() {
+  try { state.live = await (await fetch('/api/live', { cache: 'no-store' })).json(); renderLive(); } catch (e) { $('#status').textContent = 'offline – retrying'; }
+}
+
+function tabs(el, items, cur, on) {
+  el.innerHTML = items.map(([k, label]) => `<button class="${k === cur ? 'on' : ''}" data-k="${k}">${label}</button>`).join('');
+  el.querySelectorAll('button').forEach(b => b.onclick = () => on(b.dataset.k));
+}
+
+async function loadWindows() {
+  tabs($('#wtabs'), HS.map(h => [h, h]), state.wh, k => { state.wh = k; loadWindows(); });
+  const rows = await (await fetch(`/api/windows?h=${state.wh}&n=60`, { cache: 'no-store' })).json();
+  const head = '<tr><th>Open (UTC)</th><th>Indicator</th><th>Market</th><th>Strike</th><th>Settle</th><th>Result</th><th>Call</th></tr>';
+  $('#wtable').innerHTML = head + rows.map(r => {
+    const p = r.preds.full ?? r.preds.base, q = r.quotes[0] || r.quotes[10] || r.quotes[60];
+    const m = q ? (mid(q[0], q[1]) ?? mid(q[2], q[3])) : null;
+    const res = r.up == null ? '<span class="mute">open</span>' : r.up ? '<span class="up">Up</span>' : '<span class="down">Down</span>';
+    const call = r.up == null || p == null ? '' : ((p >= 0.5) === (r.up === 1) ? '✓' : '✗');
+    const d = new Date(r.start * 1000);
+    return `<tr><td>${d.toISOString().slice(5, 10)} ${tm(r.start)}${r.origin !== 'live' ? ' <span class="pill">replay</span>' : ''}</td><td>${pct(p)}</td><td>${pct(m)}</td><td>${usd(r.strike)}</td><td>${usd(r.settle)}</td><td>${res}</td><td>${call}</td></tr>`;
+  }).join('');
+}
+
+// Wilson interval for a binomial rate
+function wilson(y, n, z = 1.96) { if (!n) return [0, 1]; const p = y / n, d = 1 + z * z / n, c = (p + z * z / (2 * n)) / d, h = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d; return [Math.max(0, c - h), Math.min(1, c + h)]; }
+
+function reliability(s) {
+  // zoomed to where predictions actually fall
+  const bins = s.bins.filter(b => b.n);
+  if (!bins.length) return '';
+  const lo = Math.max(0, Math.min(...bins.map(b => b.lo)) - 0.05), hi = Math.min(1, Math.max(...bins.map(b => b.lo + 0.1)) + 0.05);
+  const W = 300, Hh = 200, P = 30, X = v => P + (v - lo) / (hi - lo) * (W - P - 8), Y = v => Hh - P + 8 - (v - lo) / (hi - lo) * (Hh - P);
+  let g = `<svg viewBox="0 0 ${W} ${Hh + 10}" width="100%" role="img" aria-label="Calibration">`;
+  g += `<line x1="${X(lo)}" y1="${Y(lo)}" x2="${X(hi)}" y2="${Y(hi)}" stroke="var(--line)" stroke-dasharray="4 3"/>`;
+  for (const t of [lo, (lo + hi) / 2, hi]) g += `<text x="${X(t)}" y="${Hh + 6}" text-anchor="middle">${(t * 100).toFixed(0)}%</text><text x="${P - 4}" y="${Y(t) + 3}" text-anchor="end">${(t * 100).toFixed(0)}%</text>`;
+  for (const b of bins) {
+    const [a, c] = wilson(b.y * b.n, b.n), x = X(b.p);
+    g += `<line x1="${x}" x2="${x}" y1="${Y(Math.max(lo, a))}" y2="${Y(Math.min(hi, c))}" stroke="var(--acc)" stroke-opacity=".45" stroke-width="2"/>`;
+    g += `<circle cx="${x}" cy="${Y(Math.min(hi, Math.max(lo, b.y)))}" r="${Math.min(9, 2.5 + Math.sqrt(b.n) / 6)}" fill="var(--acc)"/>`;
+    g += `<text x="${x + 8}" y="${Y(Math.min(hi, Math.max(lo, b.y))) - 6}">${b.n}</text>`;
+  }
+  return g + `<text x="${W / 2}" y="${12}" text-anchor="middle">claimed (x) vs came true (y), 95% bars</text></svg>`;
+}
+
+async function loadRecord() {
+  tabs($('#rtabs'), [['live', 'Live calls'], ['replay', 'Backfill replay']], state.rorigin, k => { state.rorigin = k; loadRecord(); });
+  const rec = await (await fetch(`/api/record?origin=${state.rorigin}`, { cache: 'no-store' })).json();
+  rec.sort((a, b) => HS.indexOf(a.h) - HS.indexOf(b.h) || a.model.localeCompare(b.model));
+  if (!rec.length) { $('#rec').innerHTML = ''; $('#rsum').textContent = state.rorigin === 'live' ? 'No settled live calls yet. Live calls start once a model exists and their windows settle.' : 'No replay rows yet.'; return; }
+  $('#rsum').textContent = '';
+  $('#rec').innerHTML = rec.map(s => {
+    const m = s.mkt, dB = m && m.dBrier != null ? m.dBrier : null, se = m && m.dBrierSE;
+    const verdict = dB == null ? '' : `<div class="row"><span class="mute">Indicator − market Brier</span><span class="${dB < 0 ? 'up' : 'down'}">${dB >= 0 ? '+' : ''}${dB.toFixed(4)} ± ${(1.96 * (se || 0)).toFixed(4)}</span></div>`;
+    return `<div class="card"><div class="hd"><b>${s.h} · ${s.model}</b><span class="mute">${s.n} calls</span></div>
+      ${reliability(s)}
+      <div class="row"><span class="mute">Brier (indicator / 50%)</span><span>${s.brier.toFixed(4)} / 0.2500</span></div>
+      ${m ? `<div class="row"><span class="mute">Brier market (n=${m.n}, ${Object.keys(m.offs || {}).map(o => '+' + o + ' s').join('/')})</span><span>${m.brier.toFixed(4)}</span></div>` : ''}
+      ${verdict}
+      <div class="row"><span class="mute">Log loss (50% = 0.6931)</span><span>${s.logloss.toFixed(4)}</span></div>
+      <div class="row"><span class="mute">Calls right / Up rate</span><span>${pct(s.hit)} / ${pct(s.upRate)}</span></div>
+    </div>`;
+  }).join('');
+}
+
+pollLive(); setInterval(pollLive, 2000);
+setInterval(renderLive, 1000);
+loadWindows(); setInterval(loadWindows, 30000);
+loadRecord(); setInterval(loadRecord, 60000);
+</script>
+</body>
+</html>

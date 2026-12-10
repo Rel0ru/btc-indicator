@@ -1,0 +1,20 @@
+name: Checks
+on:
+  pull_request:
+  push:
+    branches-ignore: [main]
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      # this repository uses SHA-256 object IDs, which actions/checkout@v4 cannot fetch
+      - name: Checkout
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch -q --depth 1 origin "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/check.mjs

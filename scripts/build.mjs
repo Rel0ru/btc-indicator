@@ -1,0 +1,102 @@
+// Backfill builder. Usage:
+//   node scripts/build.mjs <dataDir> <outcomesDir> <liveStartSec> [--upload <baseUrl> <token>]
+// 1. outcomes: 15m/1h from Kalshi KXBTC15M settlements (60-s BRTI averages at every 15-min mark), Polymarket US for
+//    windows Kalshi lacks; 5m from Polymarket US. Up = settle >= strike, both in cents (ties go Up on both venues).
+// 2. features at every 5-minute open from historical bars, with the same computeFeatures() the live collector runs.
+// 3. walk-forward replay: for each UTC day, fit on windows that closed before the day began, predict the day.
+// 4. optional upload to the collector's admin ingest endpoint.
+import fs from 'node:fs';
+import { bars, computeFeatures, BACKFILLABLE } from '../src/features.js';
+import { fitKind, predict } from '../src/model.js';
+import { H, upOf, round2 } from '../src/util.js';
+
+const [dataDir, outDir, liveStartArg, flag, baseUrl, token] = process.argv.slice(2);
+const LIVE0 = +liveStartArg;
+const rd = n => JSON.parse(fs.readFileSync(`${dataDir}/${n}.json`, 'utf8'));
+const jsonl = f => fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
+
+// ---------- outcomes ----------
+const kavg = JSON.parse(fs.readFileSync(`${outDir}/k_avg.json`, 'utf8'));          // boundary -> {fs, ev}
+const kv = b => { const v = kavg[b]; return v ? (v.ev ?? v.fs) : null; };
+const pmRows = h => new Map(jsonl(`${outDir}/pm_${h}.jsonl`).filter(r => r.ptb != null && r.settle != null).map(r => [r.start, r]));
+const windows = [];
+for (const h of ['5m', '15m', '1h']) {
+  const L = H[h], pm = pmRows(h), starts = new Set([...pm.keys()]);
+  if (h !== '5m') for (const b of Object.keys(kavg)) if (+b % L === 0) starts.add(+b);
+  for (const s of [...starts].sort((a, b) => a - b)) {
+    if (s + L > LIVE0) continue;                       // live collection owns windows from the first live open
+    const p = pm.get(s), ks = h !== '5m' ? kv(s) : null, ke = h !== '5m' ? kv(s + L) : null;
+    const upPm = p ? upOf(p.ptb, p.settle) : null, upK = upOf(ks, ke);
+    if (upPm != null && upK != null && upPm !== upK) console.error('venue mismatch', h, s, p.ptb, p.settle, ks, ke);
+    const up = upK ?? upPm; if (up == null) continue;
+    windows.push({ h, start: s, end: s + L, strike_pm: p ? p.ptb : null, settle_pm: p ? p.settle : null, strike_k: ks, settle_k: ke, up, up_src: upK != null ? 'kalshi' : 'pm', origin: 'backfill' });
+  }
+}
+const cnt = {}; for (const w of windows) cnt[w.h] = (cnt[w.h] || 0) + 1;
+console.log('windows', cnt);
+
+// ---------- historical bars ----------
+const series = {
+  okx_c_spot: bars.okx(rd('okx_c_spot')), okx_c_swap: bars.okx(rd('okx_c_swap')), okx_c_eth: bars.okx(rd('okx_c_eth')), okx_c_sol: bars.okx(rd('okx_c_sol')),
+  okx_c_mark: bars.okx(rd('okx_c_mark')), okx_c_index: bars.okx(rd('okx_c_index')),
+  cb_btc: bars.coinbase(rd('cb_btc')), cb_usdt: bars.coinbase(rd('cb_usdt')), bfx_c: bars.bitfinex(rd('bfx_c')),
+  upb_btc: bars.upbit(rd('upb_btc')), upb_usdt: bars.upbit(rd('upb_usdt')),
+  yf_nq: bars.yahoo(rd('yf_nq')), yf_es: bars.yahoo(rd('yf_es')), yf_dxy: bars.yahoo(rd('yf_dxy')),
+};
+for (const [k, v] of Object.entries(series)) { v.sort((a, b) => a.t - b.t); console.log('bars', k, v.length, v.length ? new Date(v[0].t * 1000).toISOString() : ''); }
+const lower = (a, t, key = x => x.t) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (key(a[m]) < t) lo = m + 1; else hi = m; } return lo; };
+const sliceBars = (a, from, to) => a.slice(lower(a, from), lower(a, to + 1));
+// non-bar series, in the live response shapes
+const bfxL = rd('bfx_long').sort((a, b) => a[0] - b[0]), bfxS = rd('bfx_short').sort((a, b) => a[0] - b[0]);
+const okxFund = rd('okx_fund_hist'), hlFund = rd('hl_fund');
+const sliceDesc = (a, fromMs, toMs) => a.slice(lower(a, fromMs, x => x[0]), lower(a, toMs + 1, x => x[0])).reverse();
+
+const opens = [...new Set(windows.map(w => w.start))].filter(t => t % 300 === 0).sort((a, b) => a - b);
+const snaps = new Map();
+let t0 = Date.now();
+for (const T of opens) {
+  const b = {}; for (const [k, v] of Object.entries(series)) b[k] = sliceBars(v, T - 310 * 60, T);
+  const raw = {
+    okx_fund_hist: { data: okxFund.data.filter(x => +x.fundingTime <= T * 1000).slice(0, 6) },
+    hl_fund: hlFund.filter(x => x.time >= (T - 12 * 3600) * 1000 && x.time <= T * 1000),
+    bfx_long: sliceDesc(bfxL, (T - 125 * 60) * 1000, T * 1000), bfx_short: sliceDesc(bfxS, (T - 125 * 60) * 1000, T * 1000),
+  };
+  const f = computeFeatures(T, raw, { bars: b });
+  const keep = {}; for (const [k, v] of Object.entries(f)) if (BACKFILLABLE.test(k) || k === 'spot' || k === 'sig1m') keep[k] = v;
+  snaps.set(T, keep);
+}
+console.log('features', snaps.size, 'in', (Date.now() - t0) / 1000, 's');
+// coverage report
+const cov = {}; for (const f of snaps.values()) for (const [k, v] of Object.entries(f)) { cov[k] ||= 0; if (Number.isFinite(v)) cov[k]++; }
+console.log('coverage', Object.entries(cov).map(([k, v]) => `${k}:${(v / snaps.size * 100).toFixed(0)}`).join(' '));
+
+// ---------- walk-forward replay (model 'base') ----------
+const preds = [];
+for (const h of ['5m', '15m', '1h']) {
+  const rows = windows.filter(w => w.h === h && snaps.has(w.start)).map(w => ({ start: w.start, end: w.end, up: w.up, origin: 'backfill', feats: snaps.get(w.start) }));
+  if (!rows.length) continue;
+  let day = Math.floor(rows[0].start / 86400) * 86400 + 86400, spec = null, nPred = 0;
+  const last = rows[rows.length - 1].start;
+  t0 = Date.now();
+  for (; day <= last; day += 86400) {
+    const train = rows.filter(r => r.end <= day);
+    spec = fitKind(train, 'base', day);
+    if (!spec) continue;
+    for (const r of rows) if (r.start >= day && r.start < day + 86400) { const pr = predict(spec, r.feats); preds.push({ h, start: r.start, model: 'base', issued_at: r.start * 1000, p: pr.p, info: pr.info, origin: 'replay' }); nPred++; }
+  }
+  // score
+  const ps = preds.filter(p => p.h === h), up = new Map(rows.map(r => [r.start, r.up]));
+  let br = 0, b5 = 0, ll = 0, hit = 0; for (const p of ps) { const y = up.get(p.start); br += (p.p - y) ** 2; b5 += 0.25; ll += -(y ? Math.log(p.p) : Math.log(1 - p.p)); hit += (p.p >= 0.5) === (y === 1); }
+  console.log(h, 'replay n', ps.length, 'brier', (br / ps.length).toFixed(5), 'vs 0.25', 'logloss', (ll / ps.length).toFixed(5), 'hit', (hit / ps.length).toFixed(4), 'last lambda', spec && spec.lambda, 'feats', spec && spec.names.length, 'cvLL', spec && spec.cvLL.toFixed(5), 'cvBase', spec && spec.cvBaseLL.toFixed(5), (Date.now() - t0) / 1000 + 's');
+}
+fs.writeFileSync(`${outDir}/built.json`, JSON.stringify({ windows, snaps: [...snaps].map(([t, feats]) => ({ t, feats, origin: 'backfill' })), preds }));
+
+// ---------- upload ----------
+if (flag === '--upload') {
+  const post = async body => { for (let a = 0; a < 5; a++) { const r = await fetch(baseUrl + '/api/admin/ingest', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body) }); if (r.ok) return r.json(); console.error('ingest', r.status, (await r.text()).slice(0, 200)); await new Promise(r => setTimeout(r, 2000)); } throw new Error('ingest failed'); };
+  const chunk = (a, n) => { const o = []; for (let i = 0; i < a.length; i += n) o.push(a.slice(i, i + n)); return o; };
+  for (const c of chunk(windows, 2000)) await post({ windows: c });
+  for (const c of chunk([...snaps].map(([t, feats]) => ({ t, feats, origin: 'backfill' })), 500)) await post({ snaps: c });
+  for (const c of chunk(preds, 2000)) await post({ preds: c });
+  console.log('uploaded', windows.length, snaps.size, preds.length);
+}

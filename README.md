@@ -1,1 +1,75 @@
 # btc-indicator
+
+An indicator for the Kalshi and Polymarket US Bitcoin up/down windows (5, 15 and 60 minutes). At each window's
+open it gives its own probability that the window settles Up, built from data the market's quotes do not contain,
+and shows it next to the market's probability with a running calibration record.
+
+Live: https://btc-indicator.reloru.workers.dev
+
+## Settlement rule
+
+Both venues settle on CF Benchmarks' BRTI: Up if the average of the 60 BRTI seconds before the close is at least
+the average of the 60 seconds before the open, both rounded to cents (Kalshi `greater_or_equal`; Polymarket US
+"a tie goes Up"). Kalshi's KXBTC15M strikes equal the previous market's `expiration_value`, so the Kalshi chain
+gives the BRTI average at every 15-minute mark; that yields exact 15m and 1h outcomes. A sample of 19 windows
+matched Polymarket's `priceToBeat`/`settlementPrice` to the cent where both existed.
+
+## Data
+
+Live BRTI, window timing and Kalshi/Polymarket BTC quotes come from btc-window's public API
+(`https://btc-window.reloru.workers.dev`: `/api/ws`, `/api/pmbtc`, `/api/kalshi`, `/api/pm`); this project opens
+no Kalshi connection of its own.
+
+At every 5-minute open T the collector fetches about 50 inputs (`src/sources.js`), archives every raw response
+gzipped in R2 (`raw/YYYY/MM/DD/HHMM.json.gz`), and computes features (`src/features.js`):
+
+| Group | Inputs |
+| --- | --- |
+| Derivatives | funding on OKX (USDT and coin-margined), Bybit, Hyperliquid, Bitfinex, Gate, BingX; perp basis (mark vs index); OKX open interest, taker volume and long/short ratio (5-min); Bybit open interest and long/short; Bitfinex margin long/short |
+| Liquidations, flow | OKX and Bybit liquidation streams and OKX/Bybit/Coinbase trade streams, aggregated per minute (taker buy/sell, long/short liquidations) |
+| Options | OKX and Bybit chains: front ATM implied vol, term slope, 25-delta risk reversal, put/call open interest, dealer gamma proxy, max pain vs spot |
+| Cross-exchange premiums | Bitfinex, OKX (USDT, converted at Coinbase USDT-USD), Kraken, Bybit, Hyperliquid and Upbit (KRW) against Coinbase BTC-USD |
+| Order books | imbalance within ±10/25/50 bps and depth on Coinbase, OKX spot and perp, Bybit spot and perp, Kraken, Bitfinex, Hyperliquid |
+| Related markets | ETH and SOL returns, Nasdaq and S&P futures and the dollar index (Yahoo, 15-min lag), Kalshi KXBTCD hourly ladder median, the other Polymarket horizons' prices |
+| BTC price | OKX spot 1-min returns over 1–240 minutes in volatility units, volatility level and ratio, volume surge, range position, last-minute drift vs the minute's average, BRTI vs strike at the open |
+| Clock | time of day, weekend, US cash session, first 30 minutes after the US open, minutes to the 8-hourly funding, minute of the hour |
+
+Binance and Deribit refuse Cloudflare egress (HTTP 403/451 from every Worker region tested), so they are absent.
+Bybit refuses US egress; the Durable Object is created with location hint `weur` for that reason. Coinbase's REST
+1-minute candles lag about three minutes, so live Coinbase bars are built from its trade stream.
+
+Market quotes for each window are recorded at the moment the indicator is issued (offset 0, about 3–4 s after the
+open) and 10, 30, 60 and 120 s later. Outcomes come from Polymarket US `settlementPrice` vs `priceToBeat`, then
+Kalshi, then the archived BRTI ticks.
+
+## Model
+
+`src/model.js`: L2-regularised logistic regression, one per horizon, refit every hour on windows that have
+already settled (walk-forward; each prediction is stored once when issued and never rewritten). The penalty is
+chosen by forward-chaining validation over the training rows, with a 45-day half-life on sample weights.
+
+- `base` uses features that also exist historically (bars, funding history, Bitfinex positions, clock).
+- `full` adds the live-only inputs (books, options, streamed flow and liquidations, OKX/Bybit positioning,
+  related prediction markets) once 400 live windows of that horizon have settled.
+
+## Backfill
+
+`scripts/download.mjs` downloads historical bars and funding series; `scripts/build.mjs` assembles outcomes
+(Kalshi from 2026-10-03, Polymarket US 5m from 2026-10-22, 15m/1h from 2026-09-22), computes the `base` features
+at every historical open with the same `computeFeatures()`, runs a walk-forward replay (fit on windows settled
+before each UTC day, predict that day) and uploads windows, features and replay predictions. The page shows the
+replay record separately from live calls.
+
+## API
+
+- `GET /api/live`: current window per horizon, predictions, quotes, stream status, last snapshot.
+- `GET /api/windows?h=5m|15m|1h&n=50`: recent windows with outcome, predictions and quotes.
+- `GET /api/record?origin=live|replay`: Brier score, log loss, hit rate and calibration bins per horizon and
+  model, and the market's Brier score on the same windows.
+- `/api/admin/*` (bearer `ADMIN_TOKEN` Worker secret): `sql` (read-only), `ingest`, `refit`, `raw?key=`, `snapnow?t=`.
+
+## Deploy
+
+A push to `main` runs `.github/workflows/deploy.yml`: `node scripts/check.mjs`, a wait until 130–250 s into the
+5-minute block (a deploy restarts the collector), then wrangler 4.172.1 `deploy`. Pull requests run
+`.github/workflows/checks.yml`.
