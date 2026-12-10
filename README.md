@@ -98,6 +98,16 @@ replay record separately from live calls.
   model, and the market's Brier score on the same windows.
 - `/api/admin/*` (bearer `ADMIN_TOKEN` Worker secret): `sql` (read-only), `ingest`, `refit`, `raw?key=`, `snapnow?t=`.
 
+## Running cost (Workers Paid plan, prices from Cloudflare's pricing page as of 2026-12-10)
+
+- Durable Object duration: the collector holds outbound sockets, so it stays in memory: about 332,000 GB-s a month
+  (128 MB × 30 days). The plan includes 400,000 GB-s; billable overage is rounded up to the next million GB-s at
+  $12.50. Together with btc-window's always-on object (same pattern) the account uses about 664,000 GB-s, which
+  likely adds $12.50 a month.
+- R2: about 675 KB gzipped per open, about 5.8 GB a month; 10 GB-month is included, then $0.015/GB-month.
+- Requests, SQLite rows and storage stay within the included amounts at the current polling rates (page: `/api/live`
+  every 2 s while open).
+
 ## Deploy
 
 A push to `main` runs `.github/workflows/deploy.yml`: `node scripts/check.mjs`, a wait until 130–250 s into the
