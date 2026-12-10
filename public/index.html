@@ -187,7 +187,7 @@ function reliability(s) {
     g += `<line x1="${x}" x2="${x}" y1="${Y(a)}" y2="${Y(c)}" stroke="var(--acc)" stroke-opacity=".4" stroke-width="2"/>`;
     g += `<circle cx="${x}" cy="${Y(b.y)}" r="3.5" fill="var(--acc)"><title>${b.n} calls, claimed ${pct(b.p, 2)}, came true ${pct(b.y)}</title></circle>`;
   }
-  return g + `</svg><div class="small mute">${bins.length} bins of ~${Math.round(s.n / bins.length)} calls</div>`;
+  return g + `</svg><div class="small mute">${bins.length} bins of ~${Math.round(s.n / bins.length)} windows</div>`;
 }
 
 async function loadRecord() {
@@ -200,7 +200,7 @@ async function loadRecord() {
   $('#rec').innerHTML = rec.map(s => {
     const m = s.mkt, dB = m && m.dBrier != null ? m.dBrier : null, se = m && m.dBrierSE;
     const verdict = dB == null ? '' : `<div class="row"><span class="mute">Indicator − market Brier (95%)</span><span class="${se && Math.abs(dB) > 1.96 * se ? (dB < 0 ? 'up' : 'down') : ''}">${dB >= 0 ? '+' : ''}${dB.toFixed(4)} ± ${se ? (1.96 * se).toFixed(4) : '–'}</span></div>`;
-    return `<div class="card"><div class="hd"><b>${s.h} · ${MODEL_LABEL[s.model] || s.model}</b><span class="mute">${s.n} calls</span></div>
+    return `<div class="card"><div class="hd"><b>${s.h} · ${MODEL_LABEL[s.model] || s.model}</b><span class="mute">${s.n} windows</span></div>
       ${reliability(s)}
       <div class="row"><span class="mute">Brier (indicator / 50%)</span><span>${s.brier.toFixed(4)} / 0.2500</span></div>
       ${m ? `<div class="row"><span class="mute">Brier market (n=${m.n}, ${Object.keys(m.offs || {}).map(o => '+' + o + ' s').join('/')})</span><span>${m.brier.toFixed(4)}</span></div>` : ''}
