@@ -438,20 +438,29 @@ export class Collector {
 }
 
 // ---------- scoring ----------
+// Calibration uses equal-count bins of the claimed probability (up to 10, at least 20 calls each), so a model whose
+// outputs sit within a few points of 50 % still gets a readable reliability curve. A "call" is a prediction at least
+// 0.1 point away from 50 %; exactly-50 % (no-edge) outputs are not counted as calls.
 export function summarize(rows) {
   const by = {};
-  for (const r of rows) {
-    const key = r.h + '|' + r.model, s = by[key] ||= { h: r.h, model: r.model, n: 0, brier: 0, ll: 0, hits: 0, base: 0, mN: 0, mBrier: 0, mLL: 0, dBrier: [], offs: {}, bins: Array.from({ length: 10 }, () => ({ n: 0, p: 0, y: 0 })) };
-    const p = Math.min(Math.max(r.p, 1e-4), 1 - 1e-4), y = r.up;
-    s.n++; s.brier += (p - y) ** 2; s.ll += -(y ? Math.log(p) : Math.log(1 - p)); s.hits += (p >= 0.5) === (y === 1) ? 1 : 0; s.base += y;
-    const bin = s.bins[Math.min(9, Math.floor(p * 10))]; bin.n++; bin.p += p; bin.y += y;
-    const mid = r.pm_bid != null && r.pm_ask != null ? (r.pm_bid + r.pm_ask) / 2 : (r.k_bid != null && r.k_ask != null ? (r.k_bid + r.k_ask) / 2 : null);
-    if (mid != null) { s.offs[r.off] = (s.offs[r.off] || 0) + 1; const q = Math.min(Math.max(mid, 1e-4), 1 - 1e-4); s.mN++; s.mBrier += (q - y) ** 2; s.mLL += -(y ? Math.log(q) : Math.log(1 - q)); s.dBrier.push((p - y) ** 2 - (q - y) ** 2); }
-  }
-  return Object.values(by).map(s => {
-    const d = s.dBrier, dm = d.length ? mean(d) : null, dse = d.length > 1 ? Math.sqrt(d.reduce((a, x) => a + (x - dm) ** 2, 0) / (d.length - 1) / d.length) : null;
-    return { h: s.h, model: s.model, n: s.n, brier: s.brier / s.n, logloss: s.ll / s.n, hit: s.hits / s.n, upRate: s.base / s.n,
-      mkt: s.mN ? { n: s.mN, brier: s.mBrier / s.mN, logloss: s.mLL / s.mN, dBrier: dm, dBrierSE: dse, offs: s.offs } : null,
-      bins: s.bins.map((b, i) => ({ lo: i / 10, n: b.n, p: b.n ? b.p / b.n : null, y: b.n ? b.y / b.n : null })) };
+  for (const r of rows) (by[r.h + '|' + r.model] ||= []).push(r);
+  return Object.values(by).map(rs => {
+    const s = { h: rs[0].h, model: rs[0].model, n: rs.length, brier: 0, ll: 0, calls: 0, hits: 0, base: 0, mN: 0, mBrier: 0, mLL: 0 };
+    const d = [], offs = {};
+    for (const r of rs) {
+      const p = Math.min(Math.max(r.p, 1e-4), 1 - 1e-4), y = r.up;
+      s.brier += (p - y) ** 2; s.ll += -(y ? Math.log(p) : Math.log(1 - p)); s.base += y;
+      if (Math.abs(r.p - 0.5) >= 0.001) { s.calls++; if ((r.p > 0.5) === (y === 1)) s.hits++; }
+      const mid = r.pm_bid != null && r.pm_ask != null ? (r.pm_bid + r.pm_ask) / 2 : (r.k_bid != null && r.k_ask != null ? (r.k_bid + r.k_ask) / 2 : null);
+      if (mid != null) { offs[r.off] = (offs[r.off] || 0) + 1; const q = Math.min(Math.max(mid, 1e-4), 1 - 1e-4); s.mN++; s.mBrier += (q - y) ** 2; s.mLL += -(y ? Math.log(q) : Math.log(1 - q)); d.push((p - y) ** 2 - (q - y) ** 2); }
+    }
+    const sorted = rs.slice().sort((a, b) => a.p - b.p), nb = Math.max(1, Math.min(10, Math.floor(sorted.length / 20))), bins = [];
+    for (let b = 0; b < nb; b++) {
+      const part = sorted.slice(Math.floor(b * sorted.length / nb), Math.floor((b + 1) * sorted.length / nb));
+      bins.push({ n: part.length, lo: part[0].p, hi: part[part.length - 1].p, p: mean(part.map(r => r.p)), y: mean(part.map(r => r.up)) });
+    }
+    const dm = d.length ? mean(d) : null, dse = d.length > 1 ? Math.sqrt(d.reduce((a, x) => a + (x - dm) ** 2, 0) / (d.length - 1) / d.length) : null;
+    return { h: s.h, model: s.model, n: s.n, brier: s.brier / s.n, logloss: s.ll / s.n, calls: s.calls, hit: s.calls ? s.hits / s.calls : null, upRate: s.base / s.n,
+      mkt: s.mN ? { n: s.mN, brier: s.mBrier / s.mN, logloss: s.mLL / s.mN, dBrier: dm, dBrierSE: dse, offs } : null, bins };
   });
 }

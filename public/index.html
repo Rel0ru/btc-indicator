@@ -67,8 +67,9 @@ svg text{fill:var(--mute);font-size:10px}
 <h2>How it works</h2>
 <div class="note" id="about">
 <p>At each window's open (every 5 minutes for 5m, every 15 for 15m, hourly for 1h) the collector snapshots about 50 inputs the market's own quotes do not contain: perpetual funding and basis on OKX, Bybit, Hyperliquid, Bitfinex, Gate and BingX; liquidations and taker trade flow streamed from OKX, Bybit and Coinbase; options positioning (implied volatility, 25-delta risk reversal, put/call open interest, dealer gamma, max pain) from OKX and Bybit; order-book imbalance on eight venues; Coinbase premiums against Bitfinex, OKX and Upbit; ETH, SOL, Nasdaq and S&amp;P futures and the dollar index; the clock; and Kalshi's hourly BTC price ladder. Every raw response is archived.</p>
-<p>The indicator is a regularised logistic regression per horizon, refit every hour on windows that have already settled, so each probability is made from the past only and is stored when issued. It uses only off-market inputs: BTC's own price path is left out. The penalty is the strongest one within one standard error of the best forward validation score, and when validation cannot beat a flat 50% the indicator says exactly 50%. The first version uses inputs that also exist in history (backfilled from 2026-09-22); the live-only inputs (order books, options, streamed flow and liquidations, OKX/Bybit positioning, Kalshi's ladder) join once 400 live windows of that horizon have settled.</p>
-<p>"With BTC price path" is a reference model that also sees BTC's recent returns, volatility and the last minute's drift against the 60-second average that sets the strike. That drift is what moves the market off 50% at the open, so this model shows how much of any edge is just settlement mechanics.</p>
+<p>The indicator is a regularised logistic regression per horizon, refit every hour on windows that have already settled, so each probability is made from the past only and is stored when issued. It uses only off-market inputs: BTC's own price path is left out, and so are ETH and SOL returns and mid-window Polymarket prices, which in the backfill turned out to carry BTC's path (ETH's last 5 minutes track BTC's last-minute drift against the strike). The penalty is the strongest one within one standard error of the best forward validation score, and when validation cannot beat a flat 50% the indicator says exactly 50%. The first version uses inputs that also exist in history (backfilled from 2026-09-22); the live-only inputs (order books, options, streamed flow and liquidations, OKX/Bybit positioning, Kalshi's ladder) join once 400 live windows of that horizon have settled.</p>
+<p>"With BTC price path" is a reference model that also sees those: BTC's (and ETH's and SOL's) recent returns, volatility and the last minute's drift against the 60-second average that sets the strike. That drift is what moves the market off 50% at the open, so this model shows how much of any edge is settlement mechanics.</p>
+<p>In the walk-forward replay of the backfill (Sep 22 – Dec 10, 2026) the historical off-market inputs found no edge: the indicator stayed at 50% for all three horizons, while the price-path reference scored 0.2441 (5m) and 0.2494 (15m) against 0.2500 for always saying 50%. Whether order books, flow, liquidations and options add anything is being measured live: they enter after 400 settled live windows.</p>
 <p>Outcomes come from the Kalshi and Polymarket US settlements (60-second BRTI average before close ≥ the one before open).</p>
 <p>"Market" is the Polymarket US mid (Kalshi for 15m when Polymarket is missing) at the moment the indicator is issued, a few seconds after the open. Brier score: lower is better; always saying 50% scores 0.25. Replay rows are walk-forward predictions on backfilled windows, not live calls.</p>
 </div>
@@ -170,21 +171,23 @@ async function loadWindows() {
 function wilson(y, n, z = 1.96) { if (!n) return [0, 1]; const p = y / n, d = 1 + z * z / n, c = (p + z * z / (2 * n)) / d, h = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d; return [Math.max(0, c - h), Math.min(1, c + h)]; }
 
 function reliability(s) {
-  // zoomed to where predictions actually fall
+  // equal-count bins: x = mean claimed probability, y = how often Up came true, with 95% Wilson bars
   const bins = s.bins.filter(b => b.n);
   if (!bins.length) return '';
-  const lo = Math.max(0, Math.min(...bins.map(b => b.lo)) - 0.05), hi = Math.min(1, Math.max(...bins.map(b => b.lo + 0.1)) + 0.05);
-  const W = 300, Hh = 200, P = 30, X = v => P + (v - lo) / (hi - lo) * (W - P - 8), Y = v => Hh - P + 8 - (v - lo) / (hi - lo) * (Hh - P - 16);
-  let g = `<svg viewBox="0 0 ${W} ${Hh + 10}" width="100%" role="img" aria-label="Calibration">`;
-  g += `<line x1="${X(lo)}" y1="${Y(lo)}" x2="${X(hi)}" y2="${Y(hi)}" stroke="var(--line)" stroke-dasharray="4 3"/>`;
-  for (const t of [lo, (lo + hi) / 2, hi]) g += `<text x="${X(t)}" y="${Hh + 6}" text-anchor="middle">${(t * 100).toFixed(0)}%</text><text x="${P - 4}" y="${Y(t) + 3}" text-anchor="end">${(t * 100).toFixed(0)}%</text>`;
+  const ys = bins.flatMap(b => wilson(b.y * b.n, b.n)), xs = bins.map(b => b.p);
+  let lo = Math.min(...xs, ...ys), hi = Math.max(...xs, ...ys); const pad = Math.max(0.01, (hi - lo) * 0.08); lo = Math.max(0, lo - pad); hi = Math.min(1, hi + pad);
+  const W = 300, Hh = 210, L = 34, T0 = 18, B0 = 22, X = v => L + (v - lo) / (hi - lo) * (W - L - 8), Y = v => Hh - B0 - (v - lo) / (hi - lo) * (Hh - B0 - T0);
+  let g = `<svg viewBox="0 0 ${W} ${Hh}" width="100%" role="img" aria-label="Calibration">`;
+  g += `<text x="${W / 2}" y="11" text-anchor="middle">claimed (x) vs came true (y), equal-count bins, 95% bars</text>`;
+  g += `<line x1="${X(lo)}" y1="${Y(lo)}" x2="${X(hi)}" y2="${Y(hi)}" stroke="var(--mute)" stroke-opacity=".5" stroke-dasharray="4 3"/>`;
+  const dec = hi - lo < 0.1 ? 1 : 0;
+  for (const t of [lo, (lo + hi) / 2, hi]) g += `<text x="${X(t)}" y="${Hh - 6}" text-anchor="middle">${(t * 100).toFixed(dec)}%</text><text x="${L - 4}" y="${Y(t) + 3}" text-anchor="end">${(t * 100).toFixed(dec)}%</text>`;
   for (const b of bins) {
     const [a, c] = wilson(b.y * b.n, b.n), x = X(b.p);
-    g += `<line x1="${x}" x2="${x}" y1="${Y(Math.max(lo, a))}" y2="${Y(Math.min(hi, c))}" stroke="var(--acc)" stroke-opacity=".45" stroke-width="2"/>`;
-    g += `<circle cx="${x}" cy="${Y(Math.min(hi, Math.max(lo, b.y)))}" r="${Math.min(9, 2.5 + Math.sqrt(b.n) / 6)}" fill="var(--acc)"/>`;
-    g += `<text x="${x + 8}" y="${Y(Math.min(hi, Math.max(lo, b.y))) - 6}">${b.n}</text>`;
+    g += `<line x1="${x}" x2="${x}" y1="${Y(a)}" y2="${Y(c)}" stroke="var(--acc)" stroke-opacity=".4" stroke-width="2"/>`;
+    g += `<circle cx="${x}" cy="${Y(b.y)}" r="3.5" fill="var(--acc)"><title>${b.n} calls, claimed ${pct(b.p, 2)}, came true ${pct(b.y)}</title></circle>`;
   }
-  return g + `<text x="${W / 2}" y="${12}" text-anchor="middle">claimed (x) vs came true (y), 95% bars</text></svg>`;
+  return g + `</svg><div class="small mute">${bins.length} bins of ~${Math.round(s.n / bins.length)} calls</div>`;
 }
 
 async function loadRecord() {
@@ -203,7 +206,7 @@ async function loadRecord() {
       ${m ? `<div class="row"><span class="mute">Brier market (n=${m.n}, ${Object.keys(m.offs || {}).map(o => '+' + o + ' s').join('/')})</span><span>${m.brier.toFixed(4)}</span></div>` : ''}
       ${verdict}
       <div class="row"><span class="mute">Log loss (50% = 0.6931)</span><span>${s.logloss.toFixed(4)}</span></div>
-      <div class="row"><span class="mute">Calls right / Up rate</span><span>${pct(s.hit)} / ${pct(s.upRate)}</span></div>
+      <div class="row"><span class="mute">Leaning calls right (n=${s.calls}) / Up rate</span><span>${pct(s.hit)} / ${pct(s.upRate)}</span></div>
     </div>`;
   }).join('');
 }
