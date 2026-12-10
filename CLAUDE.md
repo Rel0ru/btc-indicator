@@ -25,8 +25,13 @@ calibration record. README.md documents data sources, the settlement rule, the m
 - Predictions are written once (`INSERT OR IGNORE`) at issue time and never rewritten; the live record is built only
   from those rows. Replay rows have `origin = 'replay'` and are shown separately.
 - Binance and Deribit block Cloudflare egress; Bybit blocks US egress (the DO must stay in `weur`).
-- Coinbase REST 1-min candles lag ~3 min and Coinbase often returns 429 to Workers; live Coinbase bars come from the
-  trade stream (`flow` rows, venue `cb`). Yahoo futures bars lag ~10 min; their features end 15 min before T.
+- Coinbase REST 1-min candles lag ~3 min and Coinbase often returns 429 to Workers; live Coinbase BTC-USD and USDT-USD
+  bars come from the Advanced Trade stream (`flow` venues `cb`, `cbu`; the classic ws-feed sends Workers no matches).
+  OKX REST candles are often 429 too: OKX bars are also built from its trade/mark/index streams (`ox_*`) and merged
+  with REST bars. After a long outage, seed `ox_*` rows from OKX history candles via `/api/admin/exec`.
+  Yahoo futures bars lag ~10 min; their features end 15 min before T.
+- A new deploy reaches the DO when it restarts, usually within a few minutes. `git stash` fails in this SHA-256 repo;
+  move uncommitted work with `git diff > file` / `git apply`.
 
 ## Checks
 
