@@ -71,7 +71,7 @@ const cov = {}; for (const f of snaps.values()) for (const [k, v] of Object.entr
 console.log('coverage', Object.entries(cov).map(([k, v]) => `${k}:${(v / snaps.size * 100).toFixed(0)}`).join(' '));
 
 // ---------- walk-forward replay (model 'base') ----------
-const preds = [];
+const preds = [], lastSpec = {};
 for (const h of ['5m', '15m', '1h']) {
   const rows = windows.filter(w => w.h === h && snaps.has(w.start)).map(w => ({ start: w.start, end: w.end, up: w.up, origin: 'backfill', feats: snaps.get(w.start) }));
   if (!rows.length) continue;
@@ -80,14 +80,21 @@ for (const h of ['5m', '15m', '1h']) {
   t0 = Date.now();
   for (; day <= last; day += 86400) {
     const train = rows.filter(r => r.end <= day);
-    spec = fitKind(train, 'base', day);
-    if (!spec) continue;
-    for (const r of rows) if (r.start >= day && r.start < day + 86400) { const pr = predict(spec, r.feats); preds.push({ h, start: r.start, model: 'base', issued_at: r.start * 1000, p: pr.p, info: pr.info, origin: 'replay' }); nPred++; }
+    for (const kind of ['base', 'base_px']) {
+      spec = fitKind(train, kind, day);
+      if (!spec) continue;
+      (lastSpec[h] ||= {})[kind] = spec;
+      for (const r of rows) if (r.start >= day && r.start < day + 86400) { const pr = predict(spec, r.feats); preds.push({ h, start: r.start, model: kind, issued_at: r.start * 1000, p: pr.p, info: pr.info, origin: 'replay' }); nPred++; }
+    }
   }
   // score
-  const ps = preds.filter(p => p.h === h), up = new Map(rows.map(r => [r.start, r.up]));
-  let br = 0, b5 = 0, ll = 0, hit = 0; for (const p of ps) { const y = up.get(p.start); br += (p.p - y) ** 2; b5 += 0.25; ll += -(y ? Math.log(p.p) : Math.log(1 - p.p)); hit += (p.p >= 0.5) === (y === 1); }
-  console.log(h, 'replay n', ps.length, 'brier', (br / ps.length).toFixed(5), 'vs 0.25', 'logloss', (ll / ps.length).toFixed(5), 'hit', (hit / ps.length).toFixed(4), 'last lambda', spec && spec.lambda, 'feats', spec && spec.names.length, 'cvLL', spec && spec.cvLL.toFixed(5), 'cvBase', spec && spec.cvBaseLL.toFixed(5), (Date.now() - t0) / 1000 + 's');
+  const up = new Map(rows.map(r => [r.start, r.up]));
+  for (const kind of ['base', 'base_px']) {
+    const ps = preds.filter(p => p.h === h && p.model === kind), sp = lastSpec[h] && lastSpec[h][kind];
+    let br = 0, ll = 0, hit = 0; for (const p of ps) { const y = up.get(p.start); br += (p.p - y) ** 2; ll += -(y ? Math.log(p.p) : Math.log(1 - p.p)); hit += (p.p >= 0.5) === (y === 1); }
+    console.log(h, kind, 'replay n', ps.length, 'brier', (br / ps.length).toFixed(5), 'logloss', (ll / ps.length).toFixed(5), 'hit', (hit / ps.length).toFixed(4), 'lambda', sp && sp.lambda, 'feats', sp && sp.names.length, 'cvLL', sp && sp.cvLL.toFixed(5), 'cvBase', sp && sp.cvBaseLL.toFixed(5), (Date.now() - t0) / 1000 + 's');
+    if (sp) console.log('   top', sp.names.map((k, j) => [k, sp.beta[j + 1]]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 12).map(([k, v]) => k + ':' + v.toFixed(3)).join(' '));
+  }
 }
 fs.writeFileSync(`${outDir}/built.json`, JSON.stringify({ windows, snaps: [...snaps].map(([t, feats]) => ({ t, feats, origin: 'backfill' })), preds }));
 

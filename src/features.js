@@ -144,7 +144,8 @@ export function computeFeatures(T, raw, ctx = {}) {
   // Yahoo futures bars are ~10 min delayed: use returns ending 15 min before the open, live and in backfill alike
   for (const [nm, key] of [['nq', 'yf_nq'], ['es', 'yf_es'], ['dxy', 'yf_dxy']]) {
     const A = T - 900, bs = closed(B(key, bars.yahoo), A), last = bs[bs.length - 1];
-    const live = last && A - last.t <= 6 * 60;
+    if (!last || A - last.t > 4 * 86400) continue;                    // no data at all (not merely closed): leave missing
+    const live = A - last.t <= 6 * 60;
     f['x_' + nm + '_on'] = live ? 1 : 0;
     for (const k of [15, 60]) { const r = live ? logret(bs, A, k) : null; f['x_' + nm + '_r' + k] = live ? (isNum(r) ? r * 1e4 : null) : 0; }
   }
@@ -272,4 +273,6 @@ function ladderMedian(ev, S) {
 
 // which features the base model may use: the ones computable from historical bars and funding history
 // (OKX's 5-minute open-interest, taker-volume and long/short series only reach back 2-4 days, so they are live-only)
+// BTC's own price path (what the market itself watches): excluded from the primary, off-market models
+export const PRICE_PATH = /^(b_|z_)/;
 export const BACKFILLABLE = /^(c_|b_|x_(eth|sol)_|x_ethbtc|x_(nq|es|dxy)_|p_(bfx|okxusdt|upbit|usdt)|d_okx_(basis|swapprem|vol5|fund_last)|d_hl_fund_last|d_bfx_lsr)/;

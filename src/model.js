@@ -1,14 +1,19 @@
 // L2-regularised logistic regression, refit on resolved windows only (walk-forward), one model per horizon and kind.
-// The same code runs in the Durable Object (live) and in scripts/replay.mjs (backfill replay).
-import { BACKFILLABLE } from './features.js';
+// The same code runs in the Durable Object (live) and in scripts/build.mjs (backfill replay).
+import { BACKFILLABLE, PRICE_PATH } from './features.js';
 
+const NOT_FEATURES = /^(spot_cb|spot|sig1m|z_brti_strike)$/;
+// Primary models use only data the market's quotes do not contain (no BTC price path). The *_px variants add BTC's own
+// price path (returns, volatility, last-minute drift vs the 60-s strike, BRTI vs strike) as a reference.
 export const MODEL_KINDS = {
-  // base: features that also exist in the backfill (bars, funding history, positioning history, clock)
-  base: { test: n => BACKFILLABLE.test(n), minRows: 300, origin: null },
-  // full: every input, including live-only order books, options, streamed flow and related markets
-  full: { test: n => !/^(spot_cb|spot|sig1m|z_brti_strike)$/.test(n), minRows: 400, origin: 'live' },
+  // base: inputs that also exist in the backfill (funding/positioning history, premiums, related markets, clock)
+  base: { test: n => BACKFILLABLE.test(n) && !PRICE_PATH.test(n), minRows: 300, origin: null },
+  // full: adds live-only inputs (order books, options, streamed flow and liquidations, OKX/Bybit positioning, ladders)
+  full: { test: n => !NOT_FEATURES.test(n) && !PRICE_PATH.test(n), minRows: 400, origin: 'live' },
+  base_px: { test: n => BACKFILLABLE.test(n), minRows: 300, origin: null },
+  full_px: { test: n => !NOT_FEATURES.test(n), minRows: 400, origin: 'live' },
 };
-const LAMBDAS = [3, 10, 30, 100, 300, 1000, 3000];
+const LAMBDAS = [3, 10, 30, 100, 300, 1000, 3000, 10000, 30000, 100000];
 const HALF_LIFE_DAYS = 45;
 const isNum = x => typeof x === 'number' && Number.isFinite(x);
 const sigm = z => 1 / (1 + Math.exp(-z));
@@ -33,22 +38,29 @@ export function fitKind(rows, kind, nowSec) {
   const N = names.filter((k, i) => keep[i]), MU = mu.filter((x, i) => keep[i]), SD = sd.filter((x, i) => keep[i]);
   const X = rows.map(r => design(r.feats, N, MU, SD)), y = rows.map(r => r.up);
   const w = rows.map(r => Math.pow(0.5, (nowSec - r.start) / 86400 / HALF_LIFE_DAYS));
-  // choose lambda by forward-chaining validation over 5 consecutive blocks
+  // choose lambda by forward-chaining validation over 5 consecutive blocks (fit on the past, score the next block)
   const n = rows.length, cuts = [0.5, 0.625, 0.75, 0.875, 1].map(f => Math.floor(n * f));
-  let best = LAMBDAS[LAMBDAS.length - 1], bestLL = Infinity; const cv = {};
+  const LN2 = Math.log(2), cv = {}, diffs = {};
   for (const lam of LAMBDAS) {
-    let ll = 0, cnt = 0;
+    const d = [];
     for (let b = 0; b < 4; b++) {
       const beta = newton(X.slice(0, cuts[b]), y.slice(0, cuts[b]), w.slice(0, cuts[b]), lam);
-      for (let i = cuts[b]; i < cuts[b + 1]; i++) { const p = Math.min(Math.max(sigm(dot(beta, X[i])), 1e-6), 1 - 1e-6); ll += -(y[i] ? Math.log(p) : Math.log(1 - p)); cnt++; }
+      for (let i = cuts[b]; i < cuts[b + 1]; i++) { const p = Math.min(Math.max(sigm(dot(beta, X[i])), 1e-6), 1 - 1e-6); d.push(-(y[i] ? Math.log(p) : Math.log(1 - p)) - LN2); }
     }
-    cv[lam] = ll / cnt;
-    if (ll / cnt < bestLL) { bestLL = ll / cnt; best = lam; }
+    diffs[lam] = d; cv[lam] = LN2 + d.reduce((a, x) => a + x, 0) / d.length;
   }
-  const beta = newton(X, y, w, best);
+  const mse = a => { const m = a.reduce((s, x) => s + x, 0) / a.length; return [m, Math.sqrt(a.reduce((s, x) => s + (x - m) ** 2, 0) / (a.length - 1) / a.length)]; };
+  let best = LAMBDAS[0]; for (const lam of LAMBDAS) if (cv[lam] < cv[best]) best = lam;
+  // one-standard-error rule: the strongest penalty whose validation loss is within one SE of the best
+  const [bm, bse] = mse(diffs[best]);
+  let lambda = best; for (const lam of LAMBDAS) if (lam > lambda && mse(diffs[lam])[0] <= bm + bse) lambda = lam;
+  // no edge: if even the best penalty does not beat a flat 50 % in validation, predict exactly 50 %
+  const noEdge = bm >= 0;
+  const beta = noEdge ? new Array(N.length + 1).fill(0) : newton(X, y, w, lambda);
+  const bestLL = cv[lambda];
   // baseline log loss of a constant (training up-rate) on the same validation blocks, for reference
   let base = 0, bc = 0; for (let b = 0; b < 4; b++) { const tr = y.slice(0, cuts[b]); const pr = Math.min(Math.max(tr.reduce((s, v) => s + v, 0) / tr.length, 1e-6), 1 - 1e-6); for (let i = cuts[b]; i < cuts[b + 1]; i++) { base += -(y[i] ? Math.log(pr) : Math.log(1 - pr)); bc++; } }
-  return { kind, names: N, mu: MU, sd: SD, beta, lambda: best, n, fittedAt: Math.floor(nowSec), firstStart: rows[0].start, lastStart: rows[rows.length - 1].start, cvLL: bestLL, cvBaseLL: base / bc, cv };
+  return { kind, names: N, mu: MU, sd: SD, beta, lambda, noEdge, n, fittedAt: Math.floor(nowSec), firstStart: rows[0].start, lastStart: rows[rows.length - 1].start, cvLL: bestLL, cvEdge: -bm, cvEdgeSE: bse, cvBaseLL: base / bc, cv };
 }
 
 function design(f, names, mu, sd) {
@@ -58,7 +70,7 @@ function design(f, names, mu, sd) {
 }
 const dot = (b, x) => { let s = 0; for (let j = 0; j < x.length; j++) s += b[j] * x[j]; return s; };
 
-// Newton-Raphson for weighted logistic loss + lam/2 * ||beta[1:]||^2
+// Newton-Raphson for weighted logistic loss + lam/2 * ||beta||^2 (intercept included)
 function newton(X, y, w, lam, iters = 25) {
   const d = X[0].length, beta = new Float64Array(d);
   const wsum = w.reduce((s, v) => s + v, 0), scale = X.length / wsum;          // weights normalised to mean 1
@@ -68,8 +80,8 @@ function newton(X, y, w, lam, iters = 25) {
       const x = X[i], p = sigm(dot(beta, x)), wi = w[i] * scale, r = wi * (p - y[i]), q = wi * p * (1 - p);
       for (let a = 0; a < d; a++) { g[a] += r * x[a]; const qa = q * x[a]; if (qa === 0) continue; for (let b = a; b < d; b++) Hm[a * d + b] += qa * x[b]; }
     }
-    for (let a = 1; a < d; a++) { g[a] += lam * beta[a]; Hm[a * d + a] += lam; }
-    Hm[0] += 1e-6;
+    // the intercept is penalised too: a sample's up-rate (a trend) is not expected to persist, so it shrinks toward 50 %
+    for (let a = 0; a < d; a++) { g[a] += lam * beta[a]; Hm[a * d + a] += lam; }
     for (let a = 0; a < d; a++) for (let b = 0; b < a; b++) Hm[a * d + b] = Hm[b * d + a];
     const step = solve(Hm, g, d);
     let mx = 0; for (let a = 0; a < d; a++) { beta[a] -= step[a]; mx = Math.max(mx, Math.abs(step[a])); }
@@ -92,7 +104,7 @@ export function predict(spec, feats) {
   const x = design(feats, spec.names, spec.mu, spec.sd), z = dot(spec.beta, x);
   const miss = spec.names.filter(k => !isNum(feats[k])).length;
   const contrib = spec.names.map((k, j) => [k, spec.beta[j + 1] * x[j + 1]]).filter(c => Math.abs(c[1]) > 1e-4).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 8);
-  return { p: sigm(z), info: { fittedAt: spec.fittedAt, n: spec.n, lambda: spec.lambda, missing: miss, nFeat: spec.names.length, top: contrib.map(([k, v]) => [k, Math.round(v * 1e4) / 1e4]) } };
+  return { p: sigm(z), info: { fittedAt: spec.fittedAt, n: spec.n, lambda: spec.lambda, noEdge: !!spec.noEdge, cvEdge: spec.cvEdge, missing: miss, nFeat: spec.names.length, top: contrib.map(([k, v]) => [k, Math.round(v * 1e4) / 1e4]) } };
 }
 
 export function predictAll(models, feats) {

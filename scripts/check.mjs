@@ -36,8 +36,10 @@ assert.equal(f.c_us_cash, 1);            // 15:00 ET on a Thursday
 // model: recovers a planted signal and stays near 0.5 on noise
 let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 const data = []; for (let i = 0; i < 3000; i++) { const a = rnd() * 2 - 1, b = rnd() * 2 - 1; data.push({ start: T - (3000 - i) * 300, up: rnd() < 1 / (1 + Math.exp(-1.5 * a)) ? 1 : 0, feats: { b_r5z: a, b_r15z: b } }); }
-const spec = fitKind(data, 'base', T);
+const spec = fitKind(data, 'base_px', T);
 assert.ok(spec && spec.beta[1 + spec.names.indexOf('b_r5z')] > 0.5, 'planted signal found');
 assert.ok(Math.abs(spec.beta[1 + spec.names.indexOf('b_r15z')]) < 0.2, 'noise feature shrunk');
 const p = predict(spec, { b_r5z: 1, b_r15z: 0 }).p; assert.ok(p > 0.6 && p < 0.9);
+// the primary (off-market) model never sees BTC's own price path
+assert.deepEqual(fitKind(data, 'base', T).names, []);
 console.log('checks passed');
