@@ -58,8 +58,8 @@ Sample weights have a 45-day half-life; the intercept is penalised too, so a sam
 The indicator uses only off-market inputs. BTC's own price path is excluded (`PRICE_PATH` in `src/features.js`), and
 so are ETH and SOL returns and mid-window Polymarket prices: in the replay, the first off-market 5m model's whole edge
 came from ETH/SOL 5-minute returns, which track BTC's last-minute drift against the strike. That change took effect
-at about 22:30 UTC on 2026-12-10; live predictions issued 21:40–22:30 used the earlier definition and are kept as
-issued.
+with the 22:40 UTC open on 2026-12-10; live predictions issued 21:40–22:35 used the earlier definition and are kept
+as issued.
 
 | Kind | Inputs | Starts |
 | --- | --- | --- |

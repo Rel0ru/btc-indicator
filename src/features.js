@@ -162,12 +162,12 @@ export function computeFeatures(T, raw, ctx = {}) {
   const upb = closed(B('upb_btc', bars.upbit), T), upu = closed(B('upb_usdt', bars.upbit), T);
   series.upbit = x => { const a = lastBy(upb, x), b = lastBy(upu, x), u = lastBy(usdt, x - 300), c = lastBy(cb, x); return [a, b, u, c].every(isNum) ? bps(a / b * u, c) : null; };
   for (const [k, fn] of Object.entries(series)) { const now = fn(T), ago = fn(T - 3600); f['p_' + k] = now; f['p_' + k + '_d60'] = isNum(now) && isNum(ago) ? now - ago : null; }
-  f.p_usdt = tryf(() => (usd - 1) * 1e4);
+  f.p_usdt = isNum(usd) ? (usd - 1) * 1e4 : null;               // (null - 1 would read as -10000)
 
   // perp basis from OKX mark vs index candles
   const mk = closed(B('okx_c_mark', bars.okx), T), ix = closed(B('okx_c_index', bars.okx), T), sw = closed(B('okx_c_swap', bars.okx), T);
   f.d_okx_basis = bps(lastBy(mk, T), lastBy(ix, T));
-  f.d_okx_basis_d60 = tryf(() => f.d_okx_basis - bps(lastBy(mk, T - 3600), lastBy(ix, T - 3600)));
+  f.d_okx_basis_d60 = tryf(() => { const ago = bps(lastBy(mk, T - 3600), lastBy(ix, T - 3600)); return isNum(f.d_okx_basis) && isNum(ago) ? f.d_okx_basis - ago : null; });
   f.d_okx_swapprem = bps(lastBy(sw, T), lastBy(ix, T));
   f.d_okx_vol5 = tryf(() => { const w = sw.filter(b => b.t >= T - 240 * 60); return LN(w.slice(-5).reduce((s, b) => s + b.v, 0) / (w.reduce((s, b) => s + b.v, 0) / w.length * 5)); });
 
