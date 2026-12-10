@@ -126,7 +126,7 @@ export class Collector {
       if (M % 60 === 6) this.refitQueue = HORIZONS.flatMap(h => Object.keys(MODEL_KINDS).map(kind => ({ h, kind })));
       if (this.refitQueue && this.refitQueue.length && [1, 2, 3].includes(M % 5)) {
         const job = this.refitQueue.shift();
-        try { this.fitJob(job.h, job.kind); } catch (e) { this.log('refit', `${job.h} ${job.kind} ${e && e.stack || e}`); }
+        try { await this.fitJob(job.h, job.kind); } catch (e) { this.log('refit', `${job.h} ${job.kind} ${e && e.stack || e}`); }
         if (!this.refitQueue.some(j => j.h === job.h)) this.refitData = null;
       }
       if (M % 10 === 0) this.prune(now);
@@ -274,10 +274,13 @@ export class Collector {
     return D;
   }
 
-  fitJob(h, kind) {
-    const t0 = Date.now(), nowSec = t0 / 1000;
+  // the Workers clock only advances across I/O, so each phase ends with a zero-length timer before reading it
+  async fitJob(h, kind) {
+    const tick = () => new Promise(r => setTimeout(r, 0));
+    await tick(); const t0 = Date.now(), nowSec = t0 / 1000;
     if (!this.refitData || this.refitData.h !== h) { this.refitData = { h, D: this.buildData(h, nowSec) }; }
-    const t1 = Date.now(), D = this.refitData.D, spec = fitData(D, kind, nowSec);
+    await tick(); const t1 = Date.now(), D = this.refitData.D, spec = fitData(D, kind, nowSec);
+    await tick();
     this.log('fit', `${h} ${kind} rows=${D.n} cols=${D.names.length} ${spec ? `n=${spec.n} d=${spec.names.length} lambda=${spec.lambda}` : 'skipped (too few rows)'} load=${t1 - t0}ms fit=${Date.now() - t1}ms`);
     if (!spec) return null;
     (this.models[h] ||= {})[kind] = spec;
@@ -288,7 +291,7 @@ export class Collector {
   // manual refit of everything (admin): same path as the hourly queue
   async refit() {
     const out = {};
-    for (const h of HORIZONS) { this.refitData = null; for (const kind of Object.keys(MODEL_KINDS)) { const r = this.fitJob(h, kind); if (r) out[h + ':' + kind] = r; } }
+    for (const h of HORIZONS) { this.refitData = null; for (const kind of Object.keys(MODEL_KINDS)) { const r = await this.fitJob(h, kind); if (r) out[h + ':' + kind] = r; } }
     this.refitData = null;
     return out;
   }
