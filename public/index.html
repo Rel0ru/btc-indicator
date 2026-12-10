@@ -55,14 +55,14 @@ svg text{fill:var(--mute);font-size:10px}
 </div>
 <div class="cards" id="cards"></div>
 
-<h2>Recent windows</h2>
-<div class="tabs" id="wtabs"></div>
-<div class="scroll"><table id="wtable"></table></div>
-
 <h2>Record: does it come true at the rate it claims?</h2>
 <div class="tabs" id="rtabs"></div>
 <div id="rsum" class="note"></div>
 <div class="recgrid" id="rec"></div>
+
+<h2>Recent windows</h2>
+<div class="tabs" id="wtabs"></div>
+<div class="scroll"><table id="wtable"></table></div>
 
 <h2>How it works</h2>
 <div class="note" id="about">
@@ -122,7 +122,7 @@ function card(h, v, now) {
   return `<div class="card">
     <div class="hd"><b>${h} window</b><span class="mute">${tm(v.start)}–${tm(v.end)} UTC · ${mm}:${String(ss).padStart(2, '0')} left</span></div>
     <div class="big">
-      <div><div class="lbl">Indicator P(Up)</div><div class="val ${pr ? (pr.p > 0.5 ? 'up' : pr.p < 0.5 ? 'down' : '') : ''}">${pr ? pct(pr.p) : '–'}</div><div class="small mute">${pr ? (pr.info.noEdge ? 'no edge found in validation' : MODEL_LABEL[pr.model] + ' · n=' + (pr.info.n || '?')) : (v.start < (state.live.firstOpen || 0) ? 'opened before collection' : 'no model yet')}</div></div>
+      <div><div class="lbl">Indicator P(Up)</div><div class="val ${pr ? (pr.p >= 0.505 ? 'up' : pr.p <= 0.495 ? 'down' : '') : ''}">${pr ? pct(pr.p) : '–'}</div><div class="small mute">${pr ? (pr.info.noEdge ? 'no edge found in validation' : MODEL_LABEL[pr.model] + ' · n=' + (pr.info.n || '?')) : (v.start < (state.live.firstOpen || 0) ? 'opened before collection' : 'no model yet')}</div></div>
       <div><div class="lbl">Market at open</div><div class="val">${pct(mOpen)}</div><div class="small mute">${edge != null ? 'gap ' + (edge >= 0 ? '+' : '') + (edge * 100).toFixed(1) + ' pts' : (kOpen != null ? 'Kalshi ' + pct(kOpen) : '&nbsp;')}</div></div>
     </div>
     <div class="row"><span class="mute">With BTC price path</span><span>${px ? pct(px.p) : '–'}</span></div>
@@ -154,7 +154,7 @@ function tabs(el, items, cur, on) {
 
 async function loadWindows() {
   tabs($('#wtabs'), HS.map(h => [h, h]), state.wh, k => { state.wh = k; loadWindows(); });
-  const rows = await (await fetch(`/api/windows?h=${state.wh}&n=60`, { cache: 'no-store' })).json();
+  const rows = await (await fetch(`/api/windows?h=${state.wh}&n=40`, { cache: 'no-store' })).json();
   const head = '<tr><th>Open (UTC)</th><th>Indicator</th><th>+ price</th><th>Market</th><th>Strike</th><th>Settle</th><th>Result</th><th>Call</th></tr>';
   $('#wtable').innerHTML = head + rows.map(r => {
     const p = r.preds.full ?? r.preds.base, ppx = r.preds.full_px ?? r.preds.base_px, q = r.quotes[0] || r.quotes[10] || r.quotes[60];
@@ -174,7 +174,7 @@ function reliability(s) {
   const bins = s.bins.filter(b => b.n);
   if (!bins.length) return '';
   const lo = Math.max(0, Math.min(...bins.map(b => b.lo)) - 0.05), hi = Math.min(1, Math.max(...bins.map(b => b.lo + 0.1)) + 0.05);
-  const W = 300, Hh = 200, P = 30, X = v => P + (v - lo) / (hi - lo) * (W - P - 8), Y = v => Hh - P + 8 - (v - lo) / (hi - lo) * (Hh - P);
+  const W = 300, Hh = 200, P = 30, X = v => P + (v - lo) / (hi - lo) * (W - P - 8), Y = v => Hh - P + 8 - (v - lo) / (hi - lo) * (Hh - P - 16);
   let g = `<svg viewBox="0 0 ${W} ${Hh + 10}" width="100%" role="img" aria-label="Calibration">`;
   g += `<line x1="${X(lo)}" y1="${Y(lo)}" x2="${X(hi)}" y2="${Y(hi)}" stroke="var(--line)" stroke-dasharray="4 3"/>`;
   for (const t of [lo, (lo + hi) / 2, hi]) g += `<text x="${X(t)}" y="${Hh + 6}" text-anchor="middle">${(t * 100).toFixed(0)}%</text><text x="${P - 4}" y="${Y(t) + 3}" text-anchor="end">${(t * 100).toFixed(0)}%</text>`;
@@ -196,7 +196,7 @@ async function loadRecord() {
   $('#rsum').textContent = '';
   $('#rec').innerHTML = rec.map(s => {
     const m = s.mkt, dB = m && m.dBrier != null ? m.dBrier : null, se = m && m.dBrierSE;
-    const verdict = dB == null ? '' : `<div class="row"><span class="mute">Indicator − market Brier</span><span class="${dB < 0 ? 'up' : 'down'}">${dB >= 0 ? '+' : ''}${dB.toFixed(4)} ± ${(1.96 * (se || 0)).toFixed(4)}</span></div>`;
+    const verdict = dB == null ? '' : `<div class="row"><span class="mute">Indicator − market Brier (95%)</span><span class="${se && Math.abs(dB) > 1.96 * se ? (dB < 0 ? 'up' : 'down') : ''}">${dB >= 0 ? '+' : ''}${dB.toFixed(4)} ± ${se ? (1.96 * se).toFixed(4) : '–'}</span></div>`;
     return `<div class="card"><div class="hd"><b>${s.h} · ${MODEL_LABEL[s.model] || s.model}</b><span class="mute">${s.n} calls</span></div>
       ${reliability(s)}
       <div class="row"><span class="mute">Brier (indicator / 50%)</span><span>${s.brier.toFixed(4)} / 0.2500</span></div>

@@ -34,6 +34,11 @@ gzipped in R2 (`raw/YYYY/MM/DD/HHMM.json.gz`), and computes features (`src/featu
 | BTC price | OKX spot 1-min returns over 1–240 minutes in volatility units, volatility level and ratio, volume surge, range position, last-minute drift vs the minute's average, BRTI vs strike at the open |
 | Clock | time of day, weekend, US cash session, first 30 minutes after the US open, minutes to the 8-hourly funding, minute of the hour |
 
+OKX's REST candle endpoints often answer Workers with HTTP 429 (shared egress IPs), so the OKX socket also streams
+BTC-USDT, BTC-USDT-SWAP, ETH-USDT and SOL-USDT trades, the swap's mark price and the BTC-USDT index, and the collector
+builds the same 1-minute OHLCV bars from them (`flow` rows `ox_*`). At each open REST candles are used where the
+request succeeded and stream bars fill the rest (`_bars` in each snapshot records the counts).
+
 Binance and Deribit refuse Cloudflare egress (HTTP 403/451 from every Worker region tested), so they are absent.
 Bybit refuses US egress; the Durable Object is created with location hint `weur` for that reason. Coinbase's REST
 1-minute candles lag about three minutes, so live Coinbase bars are built from its trade stream.
