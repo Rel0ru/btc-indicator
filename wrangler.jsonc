@@ -1,0 +1,13 @@
+{
+  "name": "btc-indicator",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  "durable_objects": { "bindings": [{ "name": "COL", "class_name": "Collector" }] },
+  "r2_buckets": [{ "binding": "RAW", "bucket_name": "btc-indicator-raw" }],
+  "triggers": { "crons": ["* * * * *"] },
+  "limits": { "cpu_ms": 300000 },
+  "observability": { "enabled": true },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Collector"] }]
+}
