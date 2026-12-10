@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 
-for (const f of ['src/worker.js', 'src/collector.js', 'src/features.js', 'src/model.js', 'src/sources.js', 'src/util.js', 'scripts/build.mjs', 'scripts/download.mjs'])
+for (const f of ['src/worker.js', 'src/collector.js', 'src/features.js', 'src/model.js', 'src/sources.js', 'src/util.js', 'scripts/build.mjs', 'scripts/download.mjs', 'scripts/seed_okx_bars.mjs'])
   execFileSync(process.execPath, ['--check', f], { stdio: 'inherit' });
 const html = fs.readFileSync('public/index.html', 'utf8'), m = html.match(/<script>([\s\S]*?)<\/script>/);
 fs.writeFileSync('/tmp/btc-indicator-inline.js', m[1]);
@@ -11,7 +11,7 @@ execFileSync(process.execPath, ['--check', '/tmp/btc-indicator-inline.js'], { st
 
 const { pmSlug, kTicker, kxbtcdEvent, upOf } = await import('../src/util.js');
 const { computeFeatures, closed, bars } = await import('../src/features.js');
-const { fitKind, predict } = await import('../src/model.js');
+const { fitKind, predict, newData, addRow, fitData } = await import('../src/model.js');
 
 // window naming, matching btc-window's conventions
 const t = Date.UTC(2026, 11, 10, 20, 0) / 1000;
@@ -44,4 +44,7 @@ assert.ok(Math.abs(spec.beta[1 + spec.names.indexOf('b_r15z')]) < 0.2, 'noise fe
 const p = predict(spec, { b_r5z: 1, b_r15z: 0 }).p; assert.ok(p > 0.6 && p < 0.9);
 // the primary (off-market) model never sees BTC's own price path
 assert.deepEqual(fitKind(data, 'base', T).names, []);
+// columnar path gives the same model as the row path
+{ const D = newData(['b_r15z', 'b_r5z'], data.length); for (const r of data) addRow(D, r.start, r.up, false, r.feats);
+  const s2 = fitData(D, 'base_px', T); assert.deepEqual(s2.names, spec.names); assert.ok(Math.abs(s2.beta[1] - spec.beta[1]) < 1e-9); }
 console.log('checks passed');

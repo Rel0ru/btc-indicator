@@ -5,7 +5,7 @@
 import { H, HORIZONS, BTCW, pmSlug, kTicker, round2, mean, upOf } from './util.js';
 import { sourcePlan, fetchAll } from './sources.js';
 import { computeFeatures, bars } from './features.js';
-import { predictAll, refitAll } from './model.js';
+import { predictAll, fitData, newData, addRow, candidateNames, MODEL_KINDS, MAX_DAYS } from './model.js';
 
 const QUOTE_OFFS = [10, 30, 60, 120];
 const OKX_BAR = { 'BTC-USDT': 'ox_btc', 'BTC-USDT-SWAP': 'ox_swap', 'ETH-USDT': 'ox_eth', 'SOL-USDT': 'ox_sol' };
@@ -81,7 +81,7 @@ export class Collector {
       for (const r of b.preds || []) { this.sql.exec('INSERT OR IGNORE INTO preds (h, start, model, issued_at, p, info, origin) VALUES (?,?,?,?,?,?,?)', r.h, r.start, r.model, r.issued_at || null, r.p, JSON.stringify(r.info || {}), r.origin || 'replay'); n++; }
       return json({ ok: true, n });
     }
-    if (cmd === 'refit') { const r = await this.refit(true); return json(r); }
+    if (cmd === 'refit') { const r = await this.refit(); return json(r); }
     if (cmd === 'raw') { const o = await this.env.RAW.get(url.searchParams.get('key')); return o ? new Response(o.body, { headers: { 'content-type': 'application/gzip' } }) : json({ error: 'missing' }, 404); }
     if (cmd === 'snapnow') { const T = +url.searchParams.get('t'); return json(await this.snapshot(T, { dry: true })); }
     if (cmd === 'exec') {                      // guarded write for maintenance (DELETE/UPDATE on own tables)
@@ -122,7 +122,13 @@ export class Collector {
       this.done.add('min:' + M);
       this.flushFlow(now);
       try { await this.resolveOutcomes(now); } catch (e) { this.log('resolve', e && e.stack || e); }
-      if (M % 60 === 7) { try { await this.refit(false); } catch (e) { this.log('refit', e && e.stack || e); } }
+      // hourly refit, one (horizon, kind) per minute, only 60-180 s into a 5-minute block so it never meets a snapshot
+      if (M % 60 === 6) this.refitQueue = HORIZONS.flatMap(h => Object.keys(MODEL_KINDS).map(kind => ({ h, kind })));
+      if (this.refitQueue && this.refitQueue.length && [1, 2, 3].includes(M % 5)) {
+        const job = this.refitQueue.shift();
+        try { this.fitJob(job.h, job.kind); } catch (e) { this.log('refit', `${job.h} ${job.kind} ${e && e.stack || e}`); }
+        if (!this.refitQueue.some(j => j.h === job.h)) this.refitData = null;
+      }
       if (M % 10 === 0) this.prune(now);
     }
     if (this.done.size > 2000) this.done = new Set([...this.done].slice(-500));
@@ -258,17 +264,32 @@ export class Collector {
   }
 
   // ---------------- model ----------------
-  async refit(force) {
+  // training rows for one horizon, streamed out of SQLite into typed columns (parsed snapshots are not kept)
+  buildData(h, nowSec) {
+    const cutoff = nowSec - MAX_DAYS * 86400, q = 'FROM windows w JOIN snaps s ON s.t = w.start WHERE w.h = ? AND w.up IS NOT NULL AND w.start >= ?';
+    const recent = this.sql.exec(`SELECT s.feats ${q} ORDER BY w.start DESC LIMIT 300`, h, cutoff).toArray().map(r => JSON.parse(r.feats));
+    const n = this.sql.exec(`SELECT count(*) n ${q}`, h, cutoff).one().n;
+    const D = newData(candidateNames(recent), n);
+    for (const r of this.sql.exec(`SELECT w.start, w.up, s.feats, s.origin ${q} ORDER BY w.start`, h, cutoff)) { if (D.n >= n) break; addRow(D, r.start, r.up, r.origin === 'live', JSON.parse(r.feats)); }
+    return D;
+  }
+
+  fitJob(h, kind) {
+    const t0 = Date.now(), nowSec = t0 / 1000;
+    if (!this.refitData || this.refitData.h !== h) { this.refitData = { h, D: this.buildData(h, nowSec) }; }
+    const t1 = Date.now(), D = this.refitData.D, spec = fitData(D, kind, nowSec);
+    this.log('fit', `${h} ${kind} rows=${D.n} cols=${D.names.length} ${spec ? `n=${spec.n} d=${spec.names.length} lambda=${spec.lambda}` : 'skipped (too few rows)'} load=${t1 - t0}ms fit=${Date.now() - t1}ms`);
+    if (!spec) return null;
+    (this.models[h] ||= {})[kind] = spec;
+    this.sql.exec('INSERT OR REPLACE INTO models (h, kind, fitted_at, spec) VALUES (?,?,?,?)', h, kind, Date.now(), JSON.stringify(spec));
+    return { n: spec.n, feats: spec.names.length, lambda: spec.lambda, ms: Date.now() - t0 };
+  }
+
+  // manual refit of everything (admin): same path as the hourly queue
+  async refit() {
     const out = {};
-    const rows = this.sql.exec(`SELECT w.h, w.start, w.up, s.feats, s.origin FROM windows w JOIN snaps s ON s.t = w.start WHERE w.up IS NOT NULL ORDER BY w.start`).toArray();
-    const byH = {}; for (const r of rows) (byH[r.h] ||= []).push({ start: r.start, up: r.up, origin: r.origin, feats: JSON.parse(r.feats) });
-    const fitted = refitAll(byH, Date.now() / 1000);
-    for (const [h, kinds] of Object.entries(fitted)) for (const [kind, spec] of Object.entries(kinds)) {
-      if (!spec) continue;
-      (this.models[h] ||= {})[kind] = spec;
-      this.sql.exec('INSERT OR REPLACE INTO models (h, kind, fitted_at, spec) VALUES (?,?,?,?)', h, kind, Date.now(), JSON.stringify(spec));
-      out[h + ':' + kind] = { n: spec.n, feats: spec.names.length, lambda: spec.lambda };
-    }
+    for (const h of HORIZONS) { this.refitData = null; for (const kind of Object.keys(MODEL_KINDS)) { const r = this.fitJob(h, kind); if (r) out[h + ':' + kind] = r; } }
+    this.refitData = null;
     return out;
   }
 
