@@ -1,0 +1,24 @@
+name: Deploy to Cloudflare Workers
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency: deploy
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/check.mjs
+      # a deploy restarts the collector; land it between snapshots (130-250 s into each 5-minute block)
+      - name: Wait for a quiet moment
+        run: while s=$(( $(date +%s) % 300 )); [ $s -lt 130 ] || [ $s -gt 250 ]; do sleep 5; done
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4.172.1"
+          command: deploy --var BUILD:${{ github.sha }}

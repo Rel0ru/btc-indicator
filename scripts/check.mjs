@@ -1,0 +1,43 @@
+// Repo checks: syntax of every module and the page script, plus small behaviour tests. Run: node scripts/check.mjs
+import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+
+for (const f of ['src/worker.js', 'src/collector.js', 'src/features.js', 'src/model.js', 'src/sources.js', 'src/util.js', 'scripts/build.mjs', 'scripts/download.mjs'])
+  execFileSync(process.execPath, ['--check', f], { stdio: 'inherit' });
+const html = fs.readFileSync('public/index.html', 'utf8'), m = html.match(/<script>([\s\S]*?)<\/script>/);
+fs.writeFileSync('/tmp/btc-indicator-inline.js', m[1]);
+execFileSync(process.execPath, ['--check', '/tmp/btc-indicator-inline.js'], { stdio: 'inherit' });
+
+const { pmSlug, kTicker, kxbtcdEvent, upOf } = await import('../src/util.js');
+const { computeFeatures, closed, bars } = await import('../src/features.js');
+const { fitKind, predict } = await import('../src/model.js');
+
+// window naming, matching btc-window's conventions
+const t = Date.UTC(2026, 11, 10, 20, 0) / 1000;
+assert.equal(pmSlug('15m', t), 'cpc-btc-updown-15m-2026-12-10-2000z');
+assert.equal(kTicker(t + 900), 'KXBTC15M-26DEC101515-15');
+assert.equal(kxbtcdEvent(t + 3600), 'KXBTCD-26DEC1016');
+// settlement rule: settle >= strike in cents, ties go Up
+assert.equal(upOf(100.004, 100.0), 1); assert.equal(upOf(100.01, 100.0), 0); assert.equal(upOf(null, 1), null);
+
+// only bars that closed by T are used
+const okx = { data: [[String((t) * 1000), '1', '1', '1', '1', '1'], [String((t - 60) * 1000), '2', '2', '2', '2', '1']] };
+assert.deepEqual(closed(bars.okx(okx), t).map(b => b.t), [t - 60]);
+
+// features from synthetic OKX bars: a steady uptrend gives positive return z-scores
+const T = t, rows = [];
+for (let i = 300; i >= 1; i--) { const ts = T - i * 60, px = 50000 * Math.exp(0.0001 * (300 - i) + 0.0005 * Math.sin(i)); rows.push([String(ts * 1000), px, px * 1.0002, px * 0.9998, px, 10]); }
+const raw = { okx_c_spot: { data: rows.slice().reverse() } };
+const f = computeFeatures(T, raw, {});
+assert.ok(f.b_r60z > 0 && f.b_r240z > 0, 'uptrend z-scores positive');
+assert.equal(f.c_us_cash, 1);            // 15:00 ET on a Thursday
+
+// model: recovers a planted signal and stays near 0.5 on noise
+let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const data = []; for (let i = 0; i < 3000; i++) { const a = rnd() * 2 - 1, b = rnd() * 2 - 1; data.push({ start: T - (3000 - i) * 300, up: rnd() < 1 / (1 + Math.exp(-1.5 * a)) ? 1 : 0, feats: { b_r5z: a, b_r15z: b } }); }
+const spec = fitKind(data, 'base', T);
+assert.ok(spec && spec.beta[1 + spec.names.indexOf('b_r5z')] > 0.5, 'planted signal found');
+assert.ok(Math.abs(spec.beta[1 + spec.names.indexOf('b_r15z')]) < 0.2, 'noise feature shrunk');
+const p = predict(spec, { b_r5z: 1, b_r15z: 0 }).p; assert.ok(p > 0.6 && p < 0.9);
+console.log('checks passed');

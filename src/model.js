@@ -18,13 +18,14 @@ export function fitKind(rows, kind, nowSec) {
   const K = MODEL_KINDS[kind];
   if (K.origin) rows = rows.filter(r => r.origin === K.origin);
   if (rows.length < K.minRows) return null;
-  // features present (finite) in >= 90 % of training rows and in >= 90 % of the latest 50 rows, and not constant
+  // features present (finite) in >= 70 % of training rows and in >= 90 % of the latest 50 rows, and not constant
+  // (Yahoo's 5-min futures bars reach back 60 days, so the oldest backfill rows lack them; missing values sit at the mean)
   const recent = rows.slice(-50), names = [];
   const cand = new Set(); for (const r of rows.slice(-200)) for (const k of Object.keys(r.feats)) if (K.test(k)) cand.add(k);
   for (const k of [...cand].sort()) {
     let c = 0; for (const r of rows) if (isNum(r.feats[k])) c++;
     let c2 = 0; for (const r of recent) if (isNum(r.feats[k])) c2++;
-    if (c >= 0.9 * rows.length && c2 >= 0.9 * recent.length) names.push(k);
+    if (c >= 0.7 * rows.length && c2 >= 0.9 * recent.length) names.push(k);
   }
   const mu = [], sd = [];
   for (const k of names) { let s = 0, s2 = 0, n = 0; for (const r of rows) { const v = r.feats[k]; if (isNum(v)) { s += v; s2 += v * v; n++; } } const m = s / n; mu.push(m); sd.push(Math.sqrt(Math.max(s2 / n - m * m, 0))); }

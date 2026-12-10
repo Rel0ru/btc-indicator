@@ -1,0 +1,52 @@
+# btc-indicator
+
+Cloudflare Worker + one Durable Object (`Collector`) + R2 bucket `btc-indicator-raw` + a static page. It gives its
+own P(Up) for Kalshi/Polymarket US BTC up/down windows (5m, 15m, 1h) at each open, next to the market, with a
+calibration record. README.md documents data sources, the settlement rule, the model and the API.
+
+## Layout
+
+- `src/worker.js`: routes `/api/*` to the DO (`idFromName('main')`, `locationHint: 'weur'`), cron every minute pings it.
+- `src/collector.js`: DO. Alarm scheduler (snapshot at T+1.5 s for every 5-min open T, quotes at +10/30/60/120 s,
+  minute housekeeping: flow flush, outcome resolution, hourly refit at minute 7). Sockets: btc-window `/api/ws`
+  (BRTI, PM/Kalshi quotes), OKX, Bybit, Coinbase. SQLite tables: `brti`, `snaps`, `windows`, `quotes`, `preds`,
+  `flow`, `models`, `log`.
+- `src/sources.js`: REST inputs per snapshot. `src/features.js`: feature definitions shared by live and backfill.
+  `src/model.js`: logistic regression, walk-forward refits. `src/util.js`: slugs/tickers, settlement rule.
+- `public/index.html`: the whole page (inline CSS/JS).
+- `scripts/download.mjs`, `scripts/build.mjs`: backfill. `scripts/check.mjs`: checks.
+
+## Rules of this repo
+
+- Use btc-window's public API (https://btc-window.reloru.workers.dev) for BRTI, window timing and Kalshi/Polymarket
+  BTC prices. Do not open a Kalshi connection here. Do not deploy to btc-window.
+- Live and backfill features must come from the same `computeFeatures()`. A feature belongs in `BACKFILLABLE`
+  only if its history can be fetched with the same definition (bars closed by T, same venue and endpoint).
+- Predictions are written once (`INSERT OR IGNORE`) at issue time and never rewritten; the live record is built only
+  from those rows. Replay rows have `origin = 'replay'` and are shown separately.
+- Binance and Deribit block Cloudflare egress; Bybit blocks US egress (the DO must stay in `weur`).
+- Coinbase REST 1-min candles lag ~3 min and Coinbase often returns 429 to Workers; live Coinbase bars come from the
+  trade stream (`flow` rows, venue `cb`). Yahoo futures bars lag ~10 min; their features end 15 min before T.
+
+## Checks
+
+`node scripts/check.mjs` (syntax of every module and the page script, naming, settlement rule, feature and model
+tests). CI runs it on pull requests and before every deploy.
+
+## Deploy
+
+- Push to `main` (squash-merged PRs) runs `.github/workflows/deploy.yml`: checks, wait until 130–250 s into the
+  5-minute block, then wrangler 4.172.1 `deploy`. Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
+- Every deploy restarts the DO (sockets reconnect, in-memory flow minute is marked not covered).
+- `ADMIN_TOKEN` is a Worker secret set with `wrangler secret put ADMIN_TOKEN`; rotate it the same way if lost.
+- Confirm: `curl -s https://btc-indicator.reloru.workers.dev/api/live` shows `lastSnap` advancing every 5 min.
+
+## Backfill
+
+```
+node scripts/download.mjs <dir> 2026-09-20T00:00:00Z <nowISO>
+node scripts/build.mjs <dir> <outcomesDir> <firstLiveOpenSec> --upload https://btc-indicator.reloru.workers.dev <ADMIN_TOKEN>
+```
+`<outcomesDir>` holds `k_avg.json` (Kalshi BRTI averages per 15-min mark from settled KXBTC15M markets, read via
+btc-window `/api/kalshi`) and `pm_<h>.jsonl` (Polymarket US windows read via btc-window `/api/pm`).
+In this container Node needs `NODE_USE_ENV_PROXY=1 NODE_EXTRA_CA_CERTS=/root/.ccr/ca-bundle.crt`.

@@ -135,7 +135,8 @@ export class Collector {
     const opens = HORIZONS.filter(h => T % H[h] === 0);
     // related prediction-market mids at T (each horizon's current window)
     const mids = {};
-    for (const h of HORIZONS) { const q = this.pmQuote(pmSlug(h, Math.floor(T / H[h]) * H[h])) || this.restPm(raw['pm_' + h], Math.floor(T / H[h]) * H[h]); if (q && q.bid != null && q.ask != null) mids['pm_' + h] = (q.bid + q.ask) / 2; }
+    // only windows already under way: a window opening at T is the market being predicted (or its twin), not a related one
+    for (const h of HORIZONS) { const s0 = Math.floor(T / H[h]) * H[h]; if (s0 === T) continue; const q = this.pmQuote(pmSlug(h, s0)) || this.restPm(raw['pm_' + h], s0); if (q && q.bid != null && q.ask != null) mids['pm_' + h] = (q.bid + q.ask) / 2; }
     this.flushFlow(Date.now());
     const flow = this.sql.exec('SELECT * FROM flow WHERE m >= ? AND m < ?', T - 3600, T).toArray();
     // Coinbase 1-min bars from the trade stream, if the stream covered the last 2 hours of minutes well enough
@@ -284,21 +285,23 @@ export class Collector {
 
   // calibration record: predictions vs outcomes, and the market at the same instant
   record(origin) {
-    const rows = this.sql.exec(`SELECT p.h, p.start, p.model, p.p, w.up, q.pm_bid, q.pm_ask, q.k_bid, q.k_ask
+    const rows = this.sql.exec(`SELECT p.h, p.start, p.model, p.p, w.up, q.off, q.pm_bid, q.pm_ask, q.k_bid, q.k_ask
       FROM preds p JOIN windows w ON w.h = p.h AND w.start = p.start
-      LEFT JOIN quotes q ON q.h = p.h AND q.start = p.start AND q.off = (SELECT min(off) FROM quotes q2 WHERE q2.h = p.h AND q2.start = p.start AND q2.pm_bid IS NOT NULL AND q2.pm_ask IS NOT NULL)
+      LEFT JOIN quotes q ON q.h = p.h AND q.start = p.start AND q.off = (SELECT min(off) FROM quotes q2 WHERE q2.h = p.h AND q2.start = p.start
+        AND ((q2.pm_bid IS NOT NULL AND q2.pm_ask IS NOT NULL) OR (q2.k_bid IS NOT NULL AND q2.k_ask IS NOT NULL)))
       WHERE w.up IS NOT NULL AND p.origin = ?`, origin).toArray();
     return summarize(rows);
   }
 
   // ---------------- streams ----------------
-  streamStatus() { const o = {}; for (const [k, s] of Object.entries(this.ws)) o[k] = { up: !!(s.sock), since: s.since, rx: s.rx, n: s.n || 0, err: s.err || null }; return o; }
+  streamStatus() { const o = {}; for (const [k, s] of Object.entries(this.ws)) o[k] = { up: !!(s.sock), since: s.since, rx: s.rx, n: s.n || 0, err: s.err || null, types: s.types || {} }; return o; }
 
   ensureStreams() {
     this.stream('btcw', 'https://btc-window.reloru.workers.dev/api/ws', null, m => this.onBtcw(m), 30000);
     this.stream('okx', 'https://ws.okx.com:8443/ws/v5/public', ws => ws.send(JSON.stringify({ op: 'subscribe', args: [{ channel: 'liquidation-orders', instType: 'SWAP' }, { channel: 'trades', instId: 'BTC-USDT-SWAP' }, { channel: 'trades', instId: 'BTC-USDT' }] })), m => this.onOkx(m), 60000, 'ping');
     this.stream('byb', 'https://stream.bybit.com/v5/public/linear', ws => ws.send(JSON.stringify({ op: 'subscribe', args: ['publicTrade.BTCUSDT', 'allLiquidation.BTCUSDT'] })), m => this.onByb(m), 60000, JSON.stringify({ op: 'ping' }));
-    this.stream('cb', 'https://ws-feed.exchange.coinbase.com', ws => ws.send(JSON.stringify({ type: 'subscribe', product_ids: ['BTC-USD'], channels: ['matches', 'heartbeat'] })), m => this.onCb(m), 60000);
+    // Coinbase's classic ws-feed sends Cloudflare clients heartbeats but no matches; Advanced Trade market_trades works
+    this.stream('cb', 'https://advanced-trade-ws.coinbase.com', ws => { ws.send(JSON.stringify({ type: 'subscribe', product_ids: ['BTC-USD'], channel: 'market_trades' })); ws.send(JSON.stringify({ type: 'subscribe', channel: 'heartbeats' })); }, m => this.onCb(m), 60000);
   }
 
   stream(name, url, onOpen, onMsg, staleMs, ping) {
@@ -313,7 +316,7 @@ export class Collector {
         const r = await fetch(url, { headers: { Upgrade: 'websocket', 'user-agent': 'Mozilla/5.0 (compatible; btc-indicator/1.0)' } });
         const ws = r.webSocket; if (!ws) throw new Error('upgrade refused ' + r.status);
         ws.accept(); s.sock = ws; s.since = Date.now(); s.rx = Date.now(); s.err = null; s.retry = 1000; s.pinged = Date.now();
-        ws.addEventListener('message', e => { s.rx = Date.now(); s.n++; let m; try { m = typeof e.data === 'string' ? (e.data === 'pong' ? null : JSON.parse(e.data)) : JSON.parse(new TextDecoder().decode(e.data)); } catch (x) { return; } if (m) try { onMsg(m); } catch (x) {} });
+        ws.addEventListener('message', e => { s.rx = Date.now(); s.n++; s.types ||= {}; let m; try { m = typeof e.data === 'string' ? (e.data === 'pong' ? null : JSON.parse(e.data)) : JSON.parse(new TextDecoder().decode(e.data)); } catch (x) { return; } if (m) { const ty = m.type || m.channel || m.topic || (m.arg && m.arg.channel) || m.event || 'other'; s.types[ty] = (s.types[ty] || 0) + 1; try { onMsg(m); } catch (x) { s.err = 'handler: ' + x.message; } } });
         const gone = ev => { if (s.sock !== ws) return; s.sock = null; s.since = null; s.err = ev && ev.code ? 'closed ' + ev.code : 'error'; s.nextTry = Date.now() + s.retry; s.retry = Math.min(s.retry * 2, 60000); };
         ws.addEventListener('close', gone); ws.addEventListener('error', gone);
         if (onOpen) onOpen(ws);
@@ -385,11 +388,16 @@ export class Collector {
   }
 
   onCb(m) {
-    if (m.type !== 'match' && m.type !== 'last_match') return;
-    if (m.type === 'last_match') return;
-    const px = +m.price, usd = +m.size * px, b = this.bucket('cb', Date.parse(m.time));
-    if (m.side === 'sell') b.tb += usd; else b.ts += usd; b.n++;       // Coinbase reports the maker side
-    if (b.o == null) b.o = px; b.h = b.h == null ? px : Math.max(b.h, px); b.l = b.l == null ? px : Math.min(b.l, px); b.c = px;
+    if (m.channel !== 'market_trades') return;
+    for (const ev of m.events || []) {
+      if (ev.type !== 'update') continue;                               // the snapshot on subscribe would double count
+      const ts = (ev.trades || []).slice().sort((a, b) => +a.trade_id - +b.trade_id);
+      for (const t of ts) {
+        const px = +t.price, usd = +t.size * px, b = this.bucket('cb', Date.parse(t.time));
+        if (t.side === 'SELL') b.tb += usd; else b.ts += usd; b.n++;  // Coinbase reports the maker side (checked against ws-feed)
+        if (b.o == null) b.o = px; b.h = b.h == null ? px : Math.max(b.h, px); b.l = b.l == null ? px : Math.min(b.l, px); b.c = px;
+      }
+    }
   }
 }
 
@@ -397,17 +405,17 @@ export class Collector {
 export function summarize(rows) {
   const by = {};
   for (const r of rows) {
-    const key = r.h + '|' + r.model, s = by[key] ||= { h: r.h, model: r.model, n: 0, brier: 0, ll: 0, hits: 0, base: 0, mN: 0, mBrier: 0, mLL: 0, dBrier: [], bins: Array.from({ length: 10 }, () => ({ n: 0, p: 0, y: 0 })) };
+    const key = r.h + '|' + r.model, s = by[key] ||= { h: r.h, model: r.model, n: 0, brier: 0, ll: 0, hits: 0, base: 0, mN: 0, mBrier: 0, mLL: 0, dBrier: [], offs: {}, bins: Array.from({ length: 10 }, () => ({ n: 0, p: 0, y: 0 })) };
     const p = Math.min(Math.max(r.p, 1e-4), 1 - 1e-4), y = r.up;
     s.n++; s.brier += (p - y) ** 2; s.ll += -(y ? Math.log(p) : Math.log(1 - p)); s.hits += (p >= 0.5) === (y === 1) ? 1 : 0; s.base += y;
     const bin = s.bins[Math.min(9, Math.floor(p * 10))]; bin.n++; bin.p += p; bin.y += y;
     const mid = r.pm_bid != null && r.pm_ask != null ? (r.pm_bid + r.pm_ask) / 2 : (r.k_bid != null && r.k_ask != null ? (r.k_bid + r.k_ask) / 2 : null);
-    if (mid != null) { const q = Math.min(Math.max(mid, 1e-4), 1 - 1e-4); s.mN++; s.mBrier += (q - y) ** 2; s.mLL += -(y ? Math.log(q) : Math.log(1 - q)); s.dBrier.push((p - y) ** 2 - (q - y) ** 2); }
+    if (mid != null) { s.offs[r.off] = (s.offs[r.off] || 0) + 1; const q = Math.min(Math.max(mid, 1e-4), 1 - 1e-4); s.mN++; s.mBrier += (q - y) ** 2; s.mLL += -(y ? Math.log(q) : Math.log(1 - q)); s.dBrier.push((p - y) ** 2 - (q - y) ** 2); }
   }
   return Object.values(by).map(s => {
     const d = s.dBrier, dm = d.length ? mean(d) : null, dse = d.length > 1 ? Math.sqrt(d.reduce((a, x) => a + (x - dm) ** 2, 0) / (d.length - 1) / d.length) : null;
     return { h: s.h, model: s.model, n: s.n, brier: s.brier / s.n, logloss: s.ll / s.n, hit: s.hits / s.n, upRate: s.base / s.n,
-      mkt: s.mN ? { n: s.mN, brier: s.mBrier / s.mN, logloss: s.mLL / s.mN, dBrier: dm, dBrierSE: dse } : null,
+      mkt: s.mN ? { n: s.mN, brier: s.mBrier / s.mN, logloss: s.mLL / s.mN, dBrier: dm, dBrierSE: dse, offs: s.offs } : null,
       bins: s.bins.map((b, i) => ({ lo: i / 10, n: b.n, p: b.n ? b.p / b.n : null, y: b.n ? b.y / b.n : null })) };
   });
 }

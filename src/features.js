@@ -114,13 +114,15 @@ export function clockFeats(T) {
 export function computeFeatures(T, raw, ctx = {}) {
   const f = { ...clockFeats(T) };
   const g = k => raw[k];
+  // ctx.bars (backfill): pre-normalised bar arrays by source name, used instead of parsing raw responses
+  const B = (key, norm) => ctx.bars && ctx.bars[key] ? ctx.bars[key] : norm(g(key));
   // BTC bars: OKX BTC-USDT spot (real-time; Coinbase REST bars lag). Coinbase closes: trade stream live, REST in backfill.
   // spot bars; if that request failed, swap bars (the basis is near-constant over hours, so returns match)
-  let btc = closed(bars.okx(g('okx_c_spot')), T);
-  if (btc.length < 120) btc = closed(bars.okx(g('okx_c_swap')), T);
+  let btc = closed(B('okx_c_spot', bars.okx), T);
+  if (btc.length < 120) btc = closed(B('okx_c_swap', bars.okx), T);
   // live without stream bars: no Coinbase closes at all (the REST bars for the last minutes are stale placeholders)
-  const cb = closed(ctx.live ? (ctx.cbBars || []) : bars.coinbase(g('cb_btc')), T);
-  const usdt = closed(bars.coinbase(g('cb_usdt')), T);
+  const cb = closed(ctx.live ? (ctx.cbBars || []) : B('cb_btc', bars.coinbase), T);
+  const usdt = closed(B('cb_usdt', bars.coinbase), T);
   let usd = lastBy(usdt, T - 300);                                     // USDT/USD as of 5 min before the open (REST lag-safe)
   if (!isNum(usd)) usd = tryf(() => { const r = g('krk_usdt').result; return +r[Object.keys(r)[0]].c[0]; });
   const sig = sigma1m(btc, T);
@@ -135,13 +137,13 @@ export function computeFeatures(T, raw, ctx = {}) {
   f.b_since_h = tryf(() => { const h0 = Math.floor(T / 3600) * 3600; const k = (T - h0) / 60; return k === 0 ? 0 : zret(btc, T, k, sig); });
 
   // related assets
-  const eth = closed(bars.okx(g('okx_c_eth')), T), sol = closed(bars.okx(g('okx_c_sol')), T);
+  const eth = closed(B('okx_c_eth', bars.okx), T), sol = closed(B('okx_c_sol', bars.okx), T);
   const se = sigma1m(eth, T), ss = sigma1m(sol, T);
   for (const k of [5, 15, 60]) { f['x_eth_r' + k + 'z'] = zret(eth, T, k, se); f['x_sol_r' + k + 'z'] = zret(sol, T, k, ss); }
   f.x_ethbtc_r60 = isNum(f.x_eth_r60z) && isNum(f.b_r60z) ? f.x_eth_r60z - f.b_r60z : null;
   // Yahoo futures bars are ~10 min delayed: use returns ending 15 min before the open, live and in backfill alike
   for (const [nm, key] of [['nq', 'yf_nq'], ['es', 'yf_es'], ['dxy', 'yf_dxy']]) {
-    const A = T - 900, bs = closed(bars.yahoo(g(key)), A), last = bs[bs.length - 1];
+    const A = T - 900, bs = closed(B(key, bars.yahoo), A), last = bs[bs.length - 1];
     const live = last && A - last.t <= 6 * 60;
     f['x_' + nm + '_on'] = live ? 1 : 0;
     for (const k of [15, 60]) { const r = live ? logret(bs, A, k) : null; f['x_' + nm + '_r' + k] = live ? (isNum(r) ? r * 1e4 : null) : 0; }
@@ -150,19 +152,19 @@ export function computeFeatures(T, raw, ctx = {}) {
   // cross-exchange premiums (bps vs Coinbase BTC-USD, last closed bar), and their change over 60 min
   const prem = (bs, fx) => x => { const a = lastBy(bs, x), c = lastBy(cb, x), u = fx ? lastBy(usdt, x - 300) : 1; return isNum(a) && isNum(c) && isNum(u) ? bps(a * u, c) : null; };
   const series = {
-    bfx: prem(closed(bars.bitfinex(g('bfx_c')), T), false),
+    bfx: prem(closed(B('bfx_c', bars.bitfinex), T), false),
     okxusdt: prem(btc, true),
-    krk: prem(closed(bars.kraken(g('krk_c')), T), false),
-    byb: prem(closed(bars.bybit(g('byb_c')), T), true),
-    hl: prem(closed(bars.hyperliquid(g('hl_c')), T), true),
+    krk: prem(closed(B('krk_c', bars.kraken), T), false),
+    byb: prem(closed(B('byb_c', bars.bybit), T), true),
+    hl: prem(closed(B('hl_c', bars.hyperliquid), T), true),
   };
-  const upb = closed(bars.upbit(g('upb_btc')), T), upu = closed(bars.upbit(g('upb_usdt')), T);
+  const upb = closed(B('upb_btc', bars.upbit), T), upu = closed(B('upb_usdt', bars.upbit), T);
   series.upbit = x => { const a = lastBy(upb, x), b = lastBy(upu, x), u = lastBy(usdt, x - 300), c = lastBy(cb, x); return [a, b, u, c].every(isNum) ? bps(a / b * u, c) : null; };
   for (const [k, fn] of Object.entries(series)) { const now = fn(T), ago = fn(T - 3600); f['p_' + k] = now; f['p_' + k + '_d60'] = isNum(now) && isNum(ago) ? now - ago : null; }
   f.p_usdt = tryf(() => (usd - 1) * 1e4);
 
   // perp basis from OKX mark vs index candles
-  const mk = closed(bars.okx(g('okx_c_mark')), T), ix = closed(bars.okx(g('okx_c_index')), T), sw = closed(bars.okx(g('okx_c_swap')), T);
+  const mk = closed(B('okx_c_mark', bars.okx), T), ix = closed(B('okx_c_index', bars.okx), T), sw = closed(B('okx_c_swap', bars.okx), T);
   f.d_okx_basis = bps(lastBy(mk, T), lastBy(ix, T));
   f.d_okx_basis_d60 = tryf(() => f.d_okx_basis - bps(lastBy(mk, T - 3600), lastBy(ix, T - 3600)));
   f.d_okx_swapprem = bps(lastBy(sw, T), lastBy(ix, T));
@@ -269,4 +271,5 @@ function ladderMedian(ev, S) {
 }
 
 // which features the base model may use: the ones computable from historical bars and funding history
-export const BACKFILLABLE = /^(c_|b_|x_(eth|sol)_|x_ethbtc|x_(nq|es|dxy)_|p_(bfx|okxusdt|upbit|usdt)|d_okx_(basis|swapprem|vol5|fund_last|oi_|taker|ls)|d_hl_fund_last|d_bfx_lsr)/;
+// (OKX's 5-minute open-interest, taker-volume and long/short series only reach back 2-4 days, so they are live-only)
+export const BACKFILLABLE = /^(c_|b_|x_(eth|sol)_|x_ethbtc|x_(nq|es|dxy)_|p_(bfx|okxusdt|upbit|usdt)|d_okx_(basis|swapprem|vol5|fund_last)|d_hl_fund_last|d_bfx_lsr)/;
