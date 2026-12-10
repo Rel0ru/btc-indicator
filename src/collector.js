@@ -274,18 +274,17 @@ export class Collector {
     return D;
   }
 
-  // the Workers clock only advances across I/O, so each phase ends with a zero-length timer before reading it
+  // (the Workers clock does not advance during computation, so fit times are measured from outside: the wall time
+  // of POST /api/admin/refit, which runs every job)
   async fitJob(h, kind) {
-    const tick = () => new Promise(r => setTimeout(r, 0));
-    await tick(); const t0 = Date.now(), nowSec = t0 / 1000;
+    const nowSec = Date.now() / 1000;
     if (!this.refitData || this.refitData.h !== h) { this.refitData = { h, D: this.buildData(h, nowSec) }; }
-    await tick(); const t1 = Date.now(), D = this.refitData.D, spec = fitData(D, kind, nowSec);
-    await tick();
-    this.log('fit', `${h} ${kind} rows=${D.n} cols=${D.names.length} ${spec ? `n=${spec.n} d=${spec.names.length} lambda=${spec.lambda}` : 'skipped (too few rows)'} load=${t1 - t0}ms fit=${Date.now() - t1}ms`);
+    const D = this.refitData.D, spec = fitData(D, kind, nowSec);
+    this.log('fit', `${h} ${kind} rows=${D.n} cols=${D.names.length} ${spec ? `n=${spec.n} d=${spec.names.length} lambda=${spec.lambda}` : 'skipped (too few rows)'}`);
     if (!spec) return null;
     (this.models[h] ||= {})[kind] = spec;
     this.sql.exec('INSERT OR REPLACE INTO models (h, kind, fitted_at, spec) VALUES (?,?,?,?)', h, kind, Date.now(), JSON.stringify(spec));
-    return { n: spec.n, feats: spec.names.length, lambda: spec.lambda, ms: Date.now() - t0 };
+    return { n: spec.n, feats: spec.names.length, lambda: spec.lambda };
   }
 
   // manual refit of everything (admin): same path as the hourly queue
