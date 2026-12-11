@@ -116,7 +116,7 @@ function card(h, v, now) {
   const diff = strike != null && brti != null ? brti - strike : null;
   const gap = hd.showGap && hp && mIssue != null ? hp.p - mIssue : null;
   let sub;
-  if (!hp) sub = v.start < (state.live.firstOpen || 0) ? 'opened before collection' : 'no usable market price at issue';
+  if (!hp) sub = v.start < (state.live.firstOpen || 0) ? 'opened before collection' : mIssue != null && v.start < 1796970300 ? 'opened before the market-anchored model was deployed' : 'no usable market price at issue';
   else if (hp.info.unfitted) sub = `= market · the anchored model starts after ${hd.need} settled live windows (${hd.rows} so far)`;
   else if (hp.info.noEdge) sub = '= market · off-market inputs add nothing in validation';
   else if (hd.showGap) sub = `beats the market out of sample (validation +${(hp.info.cvEdge * 1000).toFixed(2)} ± ${(hp.info.cvEdgeSE * 1000).toFixed(2)} mnats)`;
@@ -202,6 +202,7 @@ function reliability(s) {
   return g + `</svg><div class="small mute">${bins.length} bins of ~${Math.round(s.n / bins.length)} windows</div>`;
 }
 
+const fx = x => Math.abs(x) < 0.0005 ? x.toFixed(6) : x.toFixed(4);
 async function loadRecord() {
   tabs($('#rtabs'), [['live', 'Live calls'], ['replay', 'Backfill replay']], state.rorigin, k => { state.rorigin = k; loadRecord(); });
   const rec = await (await fetch(`/api/record?origin=${state.rorigin}`, { cache: 'no-store' })).json();
@@ -211,7 +212,7 @@ async function loadRecord() {
   $('#rsum').textContent = '';
   $('#rec').innerHTML = rec.map(s => {
     const m = s.mkt, dB = m && m.dBrier != null ? m.dBrier : null, se = m && m.dBrierSE;
-    const verdict = dB == null ? '' : `<div class="row"><span class="mute">Indicator − market Brier (95%)</span><span class="${se && Math.abs(dB) > 1.96 * se ? (dB < 0 ? 'up' : 'down') : ''}">${dB >= 0 ? '+' : ''}${dB.toFixed(4)} ± ${se ? (1.96 * se).toFixed(4) : '–'}</span></div>`;
+    const verdict = dB == null ? '' : `<div class="row"><span class="mute">Indicator − market Brier (95%)</span><span class="${se && Math.abs(dB) > 1.96 * se ? (dB < 0 ? 'up' : 'down') : ''}">${dB >= 0 ? '+' : ''}${fx(dB)} ± ${se ? fx(1.96 * se) : '–'}</span></div>`;
     return `<div class="card"><div class="hd"><b>${s.h} · ${MODEL_LABEL[s.model] || s.model}</b><span class="mute">${s.n} windows</span></div>
       ${reliability(s)}
       <div class="row"><span class="mute">Brier (indicator / 50%)</span><span>${s.brier.toFixed(4)} / 0.2500</span></div>
