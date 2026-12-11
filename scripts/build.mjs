@@ -42,13 +42,14 @@ const series = {
   cb_btc: bars.coinbase(rd('cb_btc')), cb_usdt: bars.coinbase(rd('cb_usdt')), bfx_c: bars.bitfinex(rd('bfx_c')),
   upb_btc: bars.upbit(rd('upb_btc')), upb_usdt: bars.upbit(rd('upb_usdt')),
   yf_nq: bars.yahoo(rd('yf_nq')), yf_es: bars.yahoo(rd('yf_es')), yf_dxy: bars.yahoo(rd('yf_dxy')),
+  drb_dvol: bars.deribitVol(rd('drb_dvol')),
 };
 for (const [k, v] of Object.entries(series)) { v.sort((a, b) => a.t - b.t); console.log('bars', k, v.length, v.length ? new Date(v[0].t * 1000).toISOString() : ''); }
 const lower = (a, t, key = x => x.t) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (key(a[m]) < t) lo = m + 1; else hi = m; } return lo; };
 const sliceBars = (a, from, to) => a.slice(lower(a, from), lower(a, to + 1));
 // non-bar series, in the live response shapes
 const bfxL = rd('bfx_long').sort((a, b) => a[0] - b[0]), bfxS = rd('bfx_short').sort((a, b) => a[0] - b[0]);
-const okxFund = rd('okx_fund_hist'), hlFund = rd('hl_fund');
+const okxFund = rd('okx_fund_hist'), hlFund = rd('hl_fund'), drbFund = rd('drb_fund').result;
 const sliceDesc = (a, fromMs, toMs) => a.slice(lower(a, fromMs, x => x[0]), lower(a, toMs + 1, x => x[0])).reverse();
 
 const opens = [...new Set(windows.map(w => w.start))].filter(t => t % 300 === 0).sort((a, b) => a - b);
@@ -60,6 +61,7 @@ for (const T of opens) {
     okx_fund_hist: { data: okxFund.data.filter(x => +x.fundingTime <= T * 1000).slice(0, 6) },
     hl_fund: hlFund.filter(x => x.time >= (T - 12 * 3600) * 1000 && x.time <= T * 1000),
     bfx_long: sliceDesc(bfxL, (T - 125 * 60) * 1000, T * 1000), bfx_short: sliceDesc(bfxS, (T - 125 * 60) * 1000, T * 1000),
+    drb_fund: { result: drbFund.filter(x => x.timestamp >= (T - 12 * 3600) * 1000 && x.timestamp <= T * 1000) },
   };
   const f = computeFeatures(T, raw, { bars: b });
   const keep = {}; for (const [k, v] of Object.entries(f)) if (BACKFILLABLE.test(k) || k === 'spot' || k === 'sig1m') keep[k] = v;

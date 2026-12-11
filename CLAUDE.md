@@ -33,6 +33,9 @@ calibration record. README.md documents data sources, the settlement rule, the m
   only if its history can be fetched with the same definition (bars closed by T, same venue and endpoint).
 - Predictions are written once (`INSERT OR IGNORE`) at issue time and never rewritten; the live record is built only
   from those rows. Replay rows have `origin = 'replay'` and are shown separately.
+- A backfillable feature added later may be patched into stored live snapshots (`/api/admin/ingest` `patches`,
+  computed from the same endpoints for those opens) so models can use it at once; backfill snapshots can be rebuilt
+  with `replace: true`. Neither touches issued predictions.
 - Binance and Deribit block Cloudflare egress; Bybit blocks US egress (the DO must stay in `weur`). Deribit comes
   through the relay; Binance also blocks the VM (US), so it is not used.
 - Coinbase REST 1-min candles lag ~3 min and Coinbase often returns 429 to Workers; live Coinbase BTC-USD and USDT-USD
