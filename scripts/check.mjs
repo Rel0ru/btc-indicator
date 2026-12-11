@@ -51,4 +51,19 @@ assert.deepEqual(fitKind(data, 'base', T).names, []);
 { const { black76 } = await import('../src/util.js'); const g = black76(50000, 50000, 0.6, 7 / 365, 'C'); assert.ok(g.delta > 0.5 && g.delta < 0.53 && g.gamma > 0);
   const f2 = computeFeatures(T, { drb_perp: { result: { funding_8h: 0.0001, mark_price: 100.1, index_price: 100 } }, drb_dvol: { result: { data: [[(T - 120) * 1000, 70, 70, 70, 70], [(T - 60) * 1000, 71, 71, 71, 71], [T * 1000, 99, 99, 99, 99]] } } }, {});
   assert.equal(f2.d_drb_fund, 1); assert.ok(Math.abs(f2.d_drb_basis - 10) < 1e-6); assert.equal(f2.v_dvol, 71); }
+// market-anchored model: with no information beyond the market it returns the market price; with a planted
+// off-market signal it moves away from the market and its validation says it beats it
+{ const rows0 = [], rows1 = [];
+  for (let i = 0; i < 2000; i++) {
+    const m = 0.3 + 0.4 * rnd(), a = rnd() * 2 - 1, L = Math.log(m / (1 - m));
+    rows0.push({ start: T - (2000 - i) * 300, origin: 'live', mkt: m, up: rnd() < m ? 1 : 0, feats: { d_okx_fund: a } });
+    rows1.push({ start: T - (2000 - i) * 300, origin: 'live', mkt: m, up: rnd() < 1 / (1 + Math.exp(-(L + 1.2 * a))) ? 1 : 0, feats: { d_okx_fund: a } });
+  }
+  const s0 = fitKind(rows0, 'mkt', T), s1 = fitKind(rows1, 'mkt', T);
+  assert.ok(!s0.beats && Math.abs(predict(s0, { d_okx_fund: 1 }, 0.42).p - 0.42) < 0.005);
+  assert.ok(!s1.noEdge && s1.beats && predict(s1, { d_okx_fund: 1 }, 0.5).p > 0.6);
+  assert.equal(predict(s1, { d_okx_fund: 1 }, null), null);           // no market price, no anchored call
+  const { predictAll } = await import('../src/model.js'); assert.equal(predictAll({}, {}, 0.37).mkt.p, 0.37);
+  const { marketMid } = await import('../src/util.js');
+  assert.ok(Math.abs(marketMid({ pm_bid: 0.40, pm_ask: 0.42 }) - 0.41) < 1e-12); assert.ok(Math.abs(marketMid({ pm_bid: 0.01, pm_ask: 0.99, k_bid: 0.5, k_ask: 0.52 }) - 0.51) < 1e-12); assert.equal(marketMid({ pm_bid: 0.01, pm_ask: 0.99 }), null); }
 console.log('checks passed');
