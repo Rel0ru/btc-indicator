@@ -3,11 +3,13 @@
 // - At every 5-minute open T: fetches ~50 REST inputs, archives them raw to R2, computes features, issues predictions.
 // - Records market quotes at fixed offsets after T and resolves each window's outcome from official settlements.
 import { H, HORIZONS, BTCW, pmSlug, kTicker, round2, mean, upOf } from './util.js';
-import { sourcePlan, fetchAll } from './sources.js';
+import { sourcePlan, relayPlan, fetchAll } from './sources.js';
 import { computeFeatures, bars } from './features.js';
 import { predictAll, fitData, newData, addRow, candidateNames, MODEL_KINDS, MAX_DAYS } from './model.js';
 
 const QUOTE_OFFS = [10, 30, 60, 120];
+const RELAY_KEYS = Object.keys(relayPlan(0));
+const b64bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
 const OKX_BAR = { 'BTC-USDT': 'ox_btc', 'BTC-USDT-SWAP': 'ox_swap', 'ETH-USDT': 'ox_eth', 'SOL-USDT': 'ox_sol' };
 // stream-built bar venue -> the REST source name whose bars it stands in for
 const STREAM_BARS = { ox_btc: 'okx_c_spot', ox_swap: 'okx_c_swap', ox_eth: 'okx_c_eth', ox_sol: 'okx_c_sol', ox_mark: 'okx_c_mark', ox_index: 'okx_c_index' };
@@ -50,7 +52,8 @@ export class Collector {
     const url = new URL(req.url), p = url.pathname;
     this.ensureAlarm(); this.ensureStreams();
     try {
-      if (p === '/api/ping') return json({ ok: true, build: this.env.BUILD || null, streams: this.streamStatus() });
+      if (p === '/api/ping') return json({ ok: true, build: this.env.BUILD || null, streams: this.streamStatus(), relay: this.relayStatus() });
+      if (p === '/api/relay' && req.method === 'POST') return await this.acceptRelay(req);
       if (p === '/api/models') return json(Object.fromEntries(Object.entries(this.models).map(([h, ks]) => [h, Object.fromEntries(Object.entries(ks).map(([k, m]) => [k, { n: m.n, fittedAt: m.fittedAt, lambda: m.lambda, noEdge: !!m.noEdge, cvEdge: m.cvEdge, cvEdgeSE: m.cvEdgeSE, coef: m.names.map((nm, j) => [nm, Math.round(m.beta[j + 1] * 1e4) / 1e4]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])) }]))])));
       if (p === '/api/live') return json(this.live());
       if (p === '/api/windows') return json(this.windowsList(url.searchParams.get('h') || '15m', Math.min(+url.searchParams.get('n') || 50, 2000), url.searchParams.get('origin')));
@@ -89,6 +92,27 @@ export class Collector {
     }
     return json({ error: 'unknown admin command' }, 404);
   }
+
+  // ---------------- relay (Deribit, from the user's VM) ----------------
+  // POST /api/relay: gzip(JSON {T, sources}) signed with the relay's Ed25519 key over `${ts}.` + body; RELAY_PUBKEY is
+  // the raw public key, base64. Only fresh, correctly signed posts for the current or previous open are kept.
+  async acceptRelay(req) {
+    const ts = req.headers.get('x-relay-ts') || '', sig = req.headers.get('x-relay-sig') || '';
+    const body = new Uint8Array(await req.arrayBuffer());
+    if (!this.env.RELAY_PUBKEY || !/^\d{13}$/.test(ts) || Math.abs(Date.now() - +ts) > 120000 || body.length > 8e6) return json({ error: 'rejected' }, 401);
+    this.relayKey ||= await crypto.subtle.importKey('raw', b64bytes(this.env.RELAY_PUBKEY.trim()), { name: 'Ed25519' }, false, ['verify']);
+    const msg = new Uint8Array(ts.length + 1 + body.length); msg.set(new TextEncoder().encode(ts + '.')); msg.set(body, ts.length + 1);
+    let ok = false; try { ok = await crypto.subtle.verify({ name: 'Ed25519' }, this.relayKey, b64bytes(sig), msg); } catch (e) {}
+    if (!ok) { this.relaySt = { ...this.relaySt, rejected: (this.relaySt && this.relaySt.rejected || 0) + 1 }; return json({ error: 'bad signature' }, 401); }
+    const text = await new Response(new Blob([body]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+    const p = JSON.parse(text), nowT = Math.floor(Date.now() / 300000) * 300;
+    if (!(p.T === nowT || p.T === nowT - 300) || !p.sources) return json({ error: 'stale or malformed' }, 400);
+    const sources = {}; for (const k of RELAY_KEYS) if (p.sources[k]) sources[k] = p.sources[k];
+    this.relay = { T: p.T, at: Date.now(), sources };
+    this.relaySt = { ...this.relaySt, lastT: p.T, lastAt: Date.now(), bytes: body.length, host: p.host || null, version: p.version || null, ok: Object.values(sources).filter(v => v && v.ok).length, total: RELAY_KEYS.length };
+    return json({ ok: true, T: p.T });
+  }
+  relayStatus() { return this.env.RELAY_PUBKEY ? (this.relaySt || { lastT: null }) : null; }
 
   // ---------------- scheduling ----------------
   ensureAlarm() { this.state.storage.getAlarm().then(a => { if (!a || a < Date.now() - 30000) this.state.storage.setAlarm(Date.now() + 500); }); }
@@ -142,6 +166,12 @@ export class Collector {
   async snapshot(T, { dry = false } = {}) {
     const t0 = Date.now();
     const res = await fetchAll(sourcePlan(T));
+    // Deribit results pushed by the relay for this open (wait up to 4 s more if they have not arrived yet)
+    if (this.env.RELAY_PUBKEY) {
+      for (let i = 0; i < 20 && !(this.relay && this.relay.T === T); i++) await new Promise(r => setTimeout(r, 200));
+      if (this.relay && this.relay.T === T) Object.assign(res, this.relay.sources);
+      else for (const k of RELAY_KEYS) res[k] = { ok: false, status: 0, at: Date.now(), ms: 0, err: 'relay: nothing for this open' };
+    }
     const raw = Object.fromEntries(Object.entries(res).map(([k, v]) => [k, v ? v.data : undefined]));
     const opens = HORIZONS.filter(h => T % H[h] === 0);
     // related prediction-market mids at T (each horizon's current window)
@@ -297,7 +327,7 @@ export class Collector {
 
   // ---------------- read APIs ----------------
   live() {
-    const now = Date.now() / 1000, out = { now: Date.now(), build: this.env.BUILD || null, brti: this.brti[this.brti.length - 1] || null, streams: this.streamStatus(), horizons: {} };
+    const now = Date.now() / 1000, out = { now: Date.now(), build: this.env.BUILD || null, brti: this.brti[this.brti.length - 1] || null, streams: this.streamStatus(), relay: this.relayStatus(), horizons: {} };
     for (const h of HORIZONS) {
       const L = H[h], start = Math.floor(now / L) * L;
       const w = this.sql.exec('SELECT * FROM windows WHERE h = ? AND start = ?', h, start).toArray()[0] || null;

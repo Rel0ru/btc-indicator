@@ -31,5 +31,13 @@ export function Phi(x) {
   return x >= 0 ? (1 + y) / 2 : (1 - y) / 2;
 }
 
+// Black-76 delta and gamma from forward F, strike K, implied vol iv (decimal), years to expiry tau
+export function black76(F, K, iv, tau, cp) {
+  if (!(F > 0 && K > 0 && iv > 0 && tau > 0)) return null;
+  const sq = iv * Math.sqrt(tau), d1 = (Math.log(F / K) + 0.5 * iv * iv * tau) / sq;
+  const nd1 = Math.exp(-d1 * d1 / 2) / Math.sqrt(2 * Math.PI);
+  return { delta: cp === 'C' ? Phi(d1) : Phi(d1) - 1, gamma: nd1 / (F * sq) };
+}
+
 // Up/Down rule shared by Kalshi (greater_or_equal) and Polymarket US (tie goes Up): settle >= strike, both rounded to cents
 export const upOf = (strike, settle) => strike == null || settle == null ? null : (round2(settle) >= round2(strike) ? 1 : 0);

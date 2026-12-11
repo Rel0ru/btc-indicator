@@ -1,0 +1,17 @@
+# systemd unit for relay/deribit-relay.mjs. Install (adjust User, paths and the node binary to the machine):
+#   sudo cp relay/btc-indicator-relay.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo systemctl enable --now btc-indicator-relay && journalctl -u btc-indicator-relay -f
+[Unit]
+Description=btc-indicator Deribit relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/btc-indicator
+ExecStart=/usr/bin/node relay/deribit-relay.mjs
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
