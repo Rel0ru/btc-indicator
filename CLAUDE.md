@@ -8,7 +8,7 @@ calibration record. README.md documents data sources, the settlement rule, the m
 
 - `src/worker.js`: routes `/api/*` to the DO (`idFromName('main')`, `locationHint: 'weur'`), cron every minute pings it.
 - `src/collector.js`: DO. Alarm scheduler (snapshot at T+1.5 s for every 5-min open T, quotes at +10/30/60/120 s,
-  minute housekeeping: flow flush, outcome resolution). Hourly refit: 12 jobs (3 horizons × 4 kinds) queued at minute
+  minute housekeeping: flow flush, outcome resolution). Hourly refit: 15 jobs (3 horizons × 5 live kinds) queued at minute
   6, one per minute at 60-180 s into a 5-min block; each logs rows and features to `log` (kind `fit`). Training data
   is streamed from SQLite into typed columns, capped at 120 days. The Workers clock does not advance during
   computation, so time refits from outside: wall time of `POST /api/admin/refit` (2.3 s for six models on 2026-12-10;
@@ -33,6 +33,9 @@ calibration record. README.md documents data sources, the settlement rule, the m
   only if its history can be fetched with the same definition (bars closed by T, same venue and endpoint).
 - Predictions are written once (`INSERT OR IGNORE`) at issue time and never rewritten; the live record is built only
   from those rows. Replay rows have `origin = 'replay'` and are shown separately.
+- The headline is the market-anchored model (`mkt`): logit offset = the market price at issue, captured once in the
+  snapshot (`quoteAt`) and stored as quote offset 0. Never compare an unanchored model's probability with the market
+  as if the difference were an edge; the page shows a gap only under the `headline().showGap` rule.
 - A backfillable feature added later may be patched into stored live snapshots (`/api/admin/ingest` `patches`,
   computed from the same endpoints for those opens) so models can use it at once; backfill snapshots can be rebuilt
   with `replace: true`. Neither touches issued predictions.

@@ -2,13 +2,14 @@
 // - Streams: btc-window /api/ws (BRTI ticks, Polymarket and Kalshi quotes), OKX/Bybit/Coinbase trades and liquidations.
 // - At every 5-minute open T: fetches ~50 REST inputs, archives them raw to R2, computes features, issues predictions.
 // - Records market quotes at fixed offsets after T and resolves each window's outcome from official settlements.
-import { H, HORIZONS, BTCW, pmSlug, kTicker, round2, mean, upOf } from './util.js';
+import { H, HORIZONS, BTCW, pmSlug, kTicker, round2, mean, upOf, marketMid } from './util.js';
 import { sourcePlan, relayPlan, fetchAll } from './sources.js';
 import { computeFeatures, bars } from './features.js';
 import { predictAll, fitData, newData, addRow, candidateNames, MODEL_KINDS, MAX_DAYS } from './model.js';
 
 const QUOTE_OFFS = [10, 30, 60, 120];
 const RELAY_KEYS = Object.keys(relayPlan(0));
+const LIVE_KINDS = Object.keys(MODEL_KINDS).filter(k => !MODEL_KINDS[k].replayOnly);
 const b64bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
 const OKX_BAR = { 'BTC-USDT': 'ox_btc', 'BTC-USDT-SWAP': 'ox_swap', 'ETH-USDT': 'ox_eth', 'SOL-USDT': 'ox_sol' };
 // stream-built bar venue -> the REST source name whose bars it stands in for
@@ -154,7 +155,7 @@ export class Collector {
       this.flushFlow(now);
       try { await this.resolveOutcomes(now); } catch (e) { this.log('resolve', e && e.stack || e); }
       // hourly refit, one (horizon, kind) per minute, only 60-180 s into a 5-minute block so it never meets a snapshot
-      if (M % 60 === 6) this.refitQueue = HORIZONS.flatMap(h => Object.keys(MODEL_KINDS).map(kind => ({ h, kind })));
+      if (M % 60 === 6) this.refitQueue = HORIZONS.flatMap(h => LIVE_KINDS.map(kind => ({ h, kind })));
       if (this.refitQueue && this.refitQueue.length && [1, 2, 3].includes(M % 5)) {
         const job = this.refitQueue.shift();
         try { await this.fitJob(job.h, job.kind); } catch (e) { this.log('refit', `${job.h} ${job.kind} ${e && e.stack || e}`); }
@@ -207,15 +208,17 @@ export class Collector {
     const src = Object.fromEntries(Object.entries(res).map(([k, v]) => [k, v ? [v.status, v.ms, v.at - T * 1000] : null]));
     if (dry) return { T, feats, src };
     const taken = Date.now();
+    // the market's quote at the moment of issue: the anchored model starts from it, and it is stored as offset 0
+    const q0 = {}; for (const h of opens) q0[h] = this.quoteAt(h, T, raw);
     // predictions first, so nothing later in this path can delay or alter them
     const preds = {};
     for (const h of opens) {
-      preds[h] = predictAll(this.models[h] || {}, feats);
+      preds[h] = predictAll(this.models[h] || {}, feats, marketMid(q0[h]));
       for (const [kind, r] of Object.entries(preds[h])) if (r && Number.isFinite(r.p))
         this.sql.exec('INSERT OR IGNORE INTO preds (h, start, model, issued_at, p, info, origin) VALUES (?,?,?,?,?,?,?)', h, T, kind, taken, r.p, JSON.stringify(r.info || {}), 'live');
     }
     // market quotes at the moment of issue (offset 0)
-    for (const h of opens) this.captureQuotes(T, 0, raw);
+    this.captureQuotes(T, 0, raw, q0);
     // windows opening now
     for (const h of opens) {
       const pmT = this.restPm(raw['pm_' + h], T);
@@ -240,18 +243,24 @@ export class Collector {
   pmQuote(slug) { const q = this.pm[slug]; return q && Date.now() - q.t < 30000 ? q : null; }
   kQuote(tk) { const q = this.k[tk]; return q && Date.now() - q.t < 30000 ? q : null; }
 
-  captureQuotes(T, off, raw) {
+  // market quote for the window (h, T) right now: the live streams, else the snapshot's REST reads
+  quoteAt(h, T, raw) {
+    let q = this.pmQuote(pmSlug(h, T));
+    if (!q && raw) q = this.restPm(raw['pm_' + h], T);
+    let kb = null, ka = null;
+    if (h === '15m') {
+      const tk = kTicker(T + 900), kq = this.kQuote(tk);
+      if (kq) { kb = kq.yb / 100; ka = kq.ya / 100; }
+      else if (raw && raw.k_15m && raw.k_15m.markets) { const m = raw.k_15m.markets.find(x => x.ticker === tk); if (m) { kb = +m.yes_bid_dollars; ka = +m.yes_ask_dollars; } }
+    }
+    return { at: Date.now(), pm_bid: q ? q.bid : null, pm_ask: q ? q.ask : null, k_bid: kb, k_ask: ka };
+  }
+
+  captureQuotes(T, off, raw, pre = null) {
     for (const h of HORIZONS) {
       if (T % H[h] !== 0) continue;
-      let q = this.pmQuote(pmSlug(h, T));
-      if (!q && raw) q = this.restPm(raw['pm_' + h], T);
-      let kb = null, ka = null;
-      if (h === '15m') {
-        const tk = kTicker(T + 900), kq = this.kQuote(tk);
-        if (kq) { kb = kq.yb / 100; ka = kq.ya / 100; }
-        else if (raw && raw.k_15m && raw.k_15m.markets) { const m = raw.k_15m.markets.find(x => x.ticker === tk); if (m) { kb = +m.yes_bid_dollars; ka = +m.yes_ask_dollars; } }
-      }
-      this.sql.exec('INSERT OR IGNORE INTO quotes (h, start, off, at, pm_bid, pm_ask, k_bid, k_ask) VALUES (?,?,?,?,?,?,?,?)', h, T, off, Date.now(), q ? q.bid : null, q ? q.ask : null, kb, ka);
+      const q = (pre && pre[h]) || this.quoteAt(h, T, raw);
+      this.sql.exec('INSERT OR IGNORE INTO quotes (h, start, off, at, pm_bid, pm_ask, k_bid, k_ask) VALUES (?,?,?,?,?,?,?,?)', h, T, off, q.at, q.pm_bid, q.pm_ask, q.k_bid, q.k_ask);
     }
   }
 
@@ -303,11 +312,11 @@ export class Collector {
   // ---------------- model ----------------
   // training rows for one horizon, streamed out of SQLite into typed columns (parsed snapshots are not kept)
   buildData(h, nowSec) {
-    const cutoff = nowSec - MAX_DAYS * 86400, q = 'FROM windows w JOIN snaps s ON s.t = w.start WHERE w.h = ? AND w.up IS NOT NULL AND w.start >= ?';
+    const cutoff = nowSec - MAX_DAYS * 86400, q = 'FROM windows w JOIN snaps s ON s.t = w.start LEFT JOIN quotes q ON q.h = w.h AND q.start = w.start AND q.off = 0 WHERE w.h = ? AND w.up IS NOT NULL AND w.start >= ?';
     const recent = this.sql.exec(`SELECT s.feats ${q} ORDER BY w.start DESC LIMIT 300`, h, cutoff).toArray().map(r => JSON.parse(r.feats));
     const n = this.sql.exec(`SELECT count(*) n ${q}`, h, cutoff).one().n;
     const D = newData(candidateNames(recent), n);
-    for (const r of this.sql.exec(`SELECT w.start, w.up, s.feats, s.origin ${q} ORDER BY w.start`, h, cutoff)) { if (D.n >= n) break; addRow(D, r.start, r.up, r.origin === 'live', JSON.parse(r.feats)); }
+    for (const r of this.sql.exec(`SELECT w.start, w.up, s.feats, s.origin, q.pm_bid, q.pm_ask, q.k_bid, q.k_ask ${q} ORDER BY w.start`, h, cutoff)) { if (D.n >= n) break; addRow(D, r.start, r.up, r.origin === 'live', JSON.parse(r.feats), marketMid(r)); }
     return D;
   }
 
@@ -327,7 +336,7 @@ export class Collector {
   // manual refit of everything (admin): same path as the hourly queue
   async refit() {
     const out = {};
-    for (const h of HORIZONS) { this.refitData = null; for (const kind of Object.keys(MODEL_KINDS)) { const r = await this.fitJob(h, kind); if (r) out[h + ':' + kind] = r; } }
+    for (const h of HORIZONS) { this.refitData = null; for (const kind of LIVE_KINDS) { const r = await this.fitJob(h, kind); if (r) out[h + ':' + kind] = r; } }
     this.refitData = null;
     return out;
   }
@@ -341,13 +350,28 @@ export class Collector {
       const preds = this.sql.exec('SELECT model, p, issued_at, info FROM preds WHERE h = ? AND start = ?', h, start).toArray().map(r => ({ ...r, info: JSON.parse(r.info || '{}') }));
       const q0 = this.sql.exec('SELECT * FROM quotes WHERE h = ? AND start = ? ORDER BY off', h, start).toArray();
       const pq = this.pmQuote(pmSlug(h, start)), kq = h === '15m' ? this.kQuote(kTicker(start + L)) : null;
-      out.horizons[h] = { start, end: start + L, window: w, preds, quotes: q0, pmNow: pq ? { bid: pq.bid, ask: pq.ask } : null, kNow: kq ? { bid: kq.yb / 100, ask: kq.ya / 100 } : null };
+      out.horizons[h] = { start, end: start + L, window: w, preds, quotes: q0, pmNow: pq ? { bid: pq.bid, ask: pq.ask } : null, kNow: kq ? { bid: kq.yb / 100, ask: kq.ya / 100 } : null, headline: this.headline(h, preds) };
     }
     const s = this.sql.exec('SELECT t, taken_at, src, late FROM snaps ORDER BY t DESC LIMIT 1').toArray()[0];
     if (s) { const src = JSON.parse(s.src); out.lastSnap = { t: s.t, takenAt: s.taken_at, late: s.late, ok: Object.values(src).filter(v => v && v[0] >= 200 && v[0] < 300).length, total: Object.keys(src).length, failed: Object.entries(src).filter(([, v]) => !v || v[0] < 200 || v[0] >= 300).map(([k, v]) => k + ':' + (v ? v[0] : 'x')) }; }
     out.counts = this.sql.exec("SELECT h, origin, count(*) n, sum(up IS NOT NULL) resolved FROM windows GROUP BY h, origin").toArray();
     out.firstOpen = (this.sql.exec("SELECT min(t) t FROM snaps WHERE origin = 'live'").toArray()[0] || {}).t || null;
     return out;
+  }
+
+  // Headline (market-anchored) status for a horizon. The gap to the market is shown only when the model beats the
+  // market out of sample: its forward validation improvement is at least two standard errors, and its live record,
+  // once it has 100 settled calls, is not worse than the market's.
+  headline(h, preds) {
+    const pr = preds.find(p => p.model === 'mkt'), spec = (this.models[h] || {}).mkt || null;
+    if (!this.recCache || Date.now() - this.recCache.at > 60000) this.recCache = { at: Date.now(), val: this.record('live') };
+    const lr = this.recCache.val.find(r => r.h === h && r.model === 'mkt') || null;
+    const liveMkt = lr && lr.mkt ? { n: lr.mkt.n, dBrier: lr.mkt.dBrier, se: lr.mkt.dBrierSE } : null;
+    const liveOk = !liveMkt || liveMkt.n < 100 || liveMkt.dBrier < 0;
+    const have = this.sql.exec(`SELECT count(*) n FROM windows w JOIN snaps s ON s.t = w.start JOIN quotes q ON q.h = w.h AND q.start = w.start AND q.off = 0
+      WHERE w.h = ? AND w.up IS NOT NULL AND s.origin = 'live' AND ((q.pm_ask - q.pm_bid BETWEEN 0 AND 0.10) OR (q.k_ask - q.k_bid BETWEEN 0 AND 0.10))`, h).one().n;
+    return { showGap: !!(pr && pr.info && pr.info.beats && liveOk), liveOk, live: liveMkt, rows: have, need: MODEL_KINDS.mkt.minRows,
+      spec: spec ? { n: spec.n, noEdge: !!spec.noEdge, beats: !!spec.beats, cvEdge: spec.cvEdge, cvEdgeSE: spec.cvEdgeSE, fittedAt: spec.fittedAt } : null };
   }
 
   windowsList(h, n, origin) {
@@ -367,7 +391,7 @@ export class Collector {
     const rows = this.sql.exec(`SELECT p.h, p.start, p.model, p.p, w.up, q.off, q.pm_bid, q.pm_ask, q.k_bid, q.k_ask
       FROM preds p JOIN windows w ON w.h = p.h AND w.start = p.start
       LEFT JOIN quotes q ON q.h = p.h AND q.start = p.start AND q.off = (SELECT min(off) FROM quotes q2 WHERE q2.h = p.h AND q2.start = p.start
-        AND ((q2.pm_bid IS NOT NULL AND q2.pm_ask IS NOT NULL) OR (q2.k_bid IS NOT NULL AND q2.k_ask IS NOT NULL)))
+        AND ((q2.pm_ask - q2.pm_bid BETWEEN 0 AND 0.10) OR (q2.k_ask - q2.k_bid BETWEEN 0 AND 0.10)))
       WHERE w.up IS NOT NULL AND p.origin = ?`, origin).toArray();
     return summarize(rows);
   }
@@ -511,7 +535,7 @@ export function summarize(rows) {
       const p = Math.min(Math.max(r.p, 1e-4), 1 - 1e-4), y = r.up;
       s.brier += (p - y) ** 2; s.ll += -(y ? Math.log(p) : Math.log(1 - p)); s.base += y;
       if (Math.abs(r.p - 0.5) >= 0.001) { s.calls++; if ((r.p > 0.5) === (y === 1)) s.hits++; }
-      const mid = r.pm_bid != null && r.pm_ask != null ? (r.pm_bid + r.pm_ask) / 2 : (r.k_bid != null && r.k_ask != null ? (r.k_bid + r.k_ask) / 2 : null);
+      const mid = marketMid(r);
       if (mid != null) { offs[r.off] = (offs[r.off] || 0) + 1; const q = Math.min(Math.max(mid, 1e-4), 1 - 1e-4); s.mN++; s.mBrier += (q - y) ** 2; s.mLL += -(y ? Math.log(q) : Math.log(1 - q)); d.push((p - y) ** 2 - (q - y) ** 2); }
     }
     const sorted = rs.slice().sort((a, b) => a.p - b.p), nb = Math.max(1, Math.min(10, Math.floor(sorted.length / 20))), bins = [];

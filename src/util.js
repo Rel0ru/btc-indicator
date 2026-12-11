@@ -39,5 +39,16 @@ export function black76(F, K, iv, tau, cp) {
   return { delta: cp === 'C' ? Phi(d1) : Phi(d1) - 1, gamma: nd1 / (F * sq) };
 }
 
+// The market's P(Up) from a quote row {pm_bid, pm_ask, k_bid, k_ask}: Polymarket mid, else Kalshi mid, each only when
+// both sides exist and the spread is at most 10 points (a wider book is not a price)
+export function marketMid(q) {
+  if (!q) return null;
+  const ok = (b, a) => b != null && a != null && a >= b && a - b <= 0.10 && a > 0 && b < 1;
+  if (ok(q.pm_bid, q.pm_ask)) return (q.pm_bid + q.pm_ask) / 2;
+  if (ok(q.k_bid, q.k_ask)) return (q.k_bid + q.k_ask) / 2;
+  return null;
+}
+export const logit = p => { const q = Math.min(Math.max(p, 0.01), 0.99); return Math.log(q / (1 - q)); };
+
 // Up/Down rule shared by Kalshi (greater_or_equal) and Polymarket US (tie goes Up): settle >= strike, both rounded to cents
 export const upOf = (strike, settle) => strike == null || settle == null ? null : (round2(settle) >= round2(strike) ? 1 : 0);

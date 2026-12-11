@@ -57,40 +57,55 @@ Kalshi, then the archived BRTI ticks.
 
 ## Model
 
-`src/model.js`: L2-regularised logistic regression, one per horizon, refit every hour on windows that have
+`src/model.js`: L2-regularised logistic regression, one per horizon and kind, refit every hour on windows that have
 already settled (walk-forward; each prediction is stored once when issued and never rewritten), on at most the last
-120 days. The penalty is
-picked by forward-chaining validation (fit on the earlier part of the training rows, score the next block) with the
-one-standard-error rule, and when no penalty beats a flat 50 % in validation the model outputs exactly 50 %.
-Sample weights have a 45-day half-life; the intercept is penalised too, so a sample's trend is not carried forward.
+120 days. The penalty is picked by forward-chaining validation (fit on the earlier part of the training rows, score
+the next block) with the one-standard-error rule. Sample weights have a 45-day half-life; the intercept is penalised
+too, so a sample's trend is not carried forward.
 
-The indicator uses only off-market inputs. BTC's own price path is excluded (`PRICE_PATH` in `src/features.js`), and
-so are ETH and SOL returns and mid-window Polymarket prices: in the replay, the first off-market 5m model's whole edge
-came from ETH/SOL 5-minute returns, which track BTC's last-minute drift against the strike. That change took effect
-with the 22:40 UTC open on 2026-12-10; live predictions issued 21:40–22:35 used the earlier definition and are kept
-as issued.
+### Headline: market-anchored (`mkt`)
+
+The market's price at the open already contains BTC's last-minute drift against the 60-second average that sets the
+strike, so a gap between an off-market-only indicator and the market mostly measures that drift. The headline model
+therefore starts from the market's own price at the moment of issue as a logit offset and tests whether the
+off-market inputs move the outcome beyond it: logit(P) = logit(market at issue) + β·x.
+
+- The market price is the Polymarket US mid (Kalshi's for 15m when Polymarket is missing), only with both sides and
+  a spread of at most 10 points (`marketMid` in `src/util.js`). The same number is stored as the open's quote
+  (offset 0), so the model and its record compare against exactly what the model started from.
+- Trained on settled live windows only, because only they have the market price at issue. Until 150 exist, and
+  whenever no penalty beats the market in validation, it returns the market price exactly.
+- `beats` means the forward-validation improvement over the market is at least two standard errors. The page shows a
+  gap only when the call's model `beats` and its live record, once it has 100 settled calls, is not worse than the
+  market's (`headline` in `/api/live`).
+- `mkt60` (replay only) is the same on backfilled 15m windows, anchored to Kalshi's price 60 s after the open (the
+  earliest historical market price) with the backfillable off-market inputs.
+
+### References
+
+The off-market inputs exclude BTC's own price path (`PRICE_PATH` in `src/features.js`), ETH and SOL returns and
+mid-window Polymarket prices: in the replay, the first off-market 5m model's whole edge came from ETH/SOL 5-minute
+returns, which track BTC's last-minute drift against the strike (definition change with the 22:40 UTC open on
+2026-12-10; earlier live predictions are kept as issued). Unanchored models with no validated edge output 50 %.
 
 | Kind | Inputs | Starts |
 | --- | --- | --- |
-| `base` (indicator) | backfillable off-market inputs: funding history, Bitfinex positions, premiums, ETH/SOL/futures/dollar, clock | now (backfill) |
-| `full` (indicator) | adds live-only inputs: books, options, streamed flow and liquidations, OKX/Bybit positioning, Kalshi ladder, mid-window Polymarket prices | after 400 live windows of the horizon |
+| `mkt` (headline) | market price at issue + every off-market input (books, options, flow, liquidations, positioning, premiums, Deribit, clock) | after 150 settled live windows of the horizon; the market price until then |
+| `base` (reference) | unanchored; backfillable off-market inputs: funding history, Bitfinex positions, premiums, DVOL, Deribit funding, futures/dollar, clock | now (backfill) |
+| `full` (reference) | unanchored; adds live-only inputs | after 400 live windows of the horizon |
 | `base_px`, `full_px` (reference) | the same plus BTC's price path: returns, volatility, last-minute drift vs the 60-s strike, BRTI vs strike | same |
 
-The reference models show how much of an edge is settlement mechanics: the strike is the 60-second average
-before the open, so BTC's last-minute drift already tilts the outcome, and that tilt is what moves the market off
-50 % at the open.
+Walk-forward replay on the backfill (2026-09-22 → 2026-12-10, Brier score, always-50 % = 0.25000):
 
-Walk-forward replay on the backfill (2026-09-22 → 2026-12-10, Brier score, always-50 % = 0.25000; includes DVOL and
-Deribit funding history since 2026-12-11):
+| Horizon | Windows | Off-market (`base`) | + price path (`base_px`) | Anchored to Kalshi +60 s (`mkt60`) | That market |
+| --- | --- | --- | --- | --- | --- |
+| 5m | 13,666 | 0.24982 | 0.24433 | – | – |
+| 15m | 7,096 | 0.24999 | 0.24946 | 0.23371 (6,045 windows) | 0.23371 |
+| 1h | 1,560 | 0.25001 | 0.25013 | – | – |
 
-| Horizon | Windows | Indicator (`base`) | Reference (`base_px`) |
-| --- | --- | --- | --- |
-| 5m | 13,666 | 0.24982 (maximum shrinkage: about 50 %) | 0.24433 (56.0 % of calls right) |
-| 15m | 7,096 | 0.24999 (flat 50 %) | 0.24946 (52.4 %) |
-| 1h | 1,560 | 0.25001 (flat 50 %) | 0.25013 (flat) |
-
-The historical off-market inputs show no detectable edge at the open. The live-only inputs (order books, streamed
-flow and liquidations, options, OKX/Bybit positioning, Kalshi's ladder) are tested as live windows accumulate.
+The historical off-market inputs show no detectable edge, either alone or beyond the market's price. The live-only
+inputs (order books, streamed flow and liquidations, options, OKX/Bybit positioning, Kalshi's ladder) are tested by the
+anchored model as live windows accumulate.
 
 ## Backfill
 

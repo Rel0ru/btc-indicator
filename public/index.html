@@ -67,9 +67,9 @@ svg text{fill:var(--mute);font-size:10px}
 <h2>How it works</h2>
 <div class="note" id="about">
 <p>At each window's open (every 5 minutes for 5m, every 15 for 15m, hourly for 1h) the collector snapshots about 50 inputs the market's own quotes do not contain: perpetual funding and basis on OKX, Bybit, Hyperliquid, Bitfinex, Gate and BingX; liquidations and taker trade flow streamed from OKX, Bybit and Coinbase; options positioning (implied volatility, 25-delta risk reversal, put/call open interest and volume, dealer gamma, max pain) from Deribit, OKX and Bybit, plus Deribit's DVOL index, funding and futures basis (Deribit arrives through a relay on the owner's server); order-book imbalance on eight venues; Coinbase premiums against Bitfinex, OKX and Upbit; ETH, SOL, Nasdaq and S&amp;P futures and the dollar index; the clock; and Kalshi's hourly BTC price ladder. Every raw response is archived.</p>
-<p>The indicator is a regularised logistic regression per horizon, refit every hour on windows that have already settled, so each probability is made from the past only and is stored when issued. It uses only off-market inputs: BTC's own price path is left out, and so are ETH and SOL returns and mid-window Polymarket prices, which in the backfill turned out to carry BTC's path (ETH's last 5 minutes track BTC's last-minute drift against the strike). The penalty is the strongest one within one standard error of the best forward validation score, and when validation cannot beat a flat 50% the indicator says exactly 50%. The first version uses inputs that also exist in history (backfilled from 2026-09-22); the live-only inputs (order books, options, streamed flow and liquidations, OKX/Bybit positioning, Kalshi's ladder) join once 400 live windows of that horizon have settled.</p>
-<p>"With BTC price path" is a reference model that also sees those: BTC's (and ETH's and SOL's) recent returns, volatility and the last minute's drift against the 60-second average that sets the strike. That drift is what moves the market off 50% at the open, so this model shows how much of any edge is settlement mechanics.</p>
-<p>In the walk-forward replay of the backfill (Sep 22 – Dec 10, 2026) the historical off-market inputs found no edge: the indicator stayed at about 50% for all three horizons, while the price-path reference scored 0.2443 (5m) and 0.2495 (15m) against 0.2500 for always saying 50%. Whether order books, flow, liquidations and options add anything is being measured live: they enter after 400 settled live windows.</p>
+<p>The headline indicator starts from the market's own price at the moment it is issued (a few seconds after the open) and asks whether the off-market inputs move the outcome beyond that price: logit(P) = logit(market) + adjustments. The market's open price already contains BTC's last-minute drift against the 60-second average that sets the strike, so comparing an indicator that ignores that drift with the market would mostly measure the drift. The anchored model is a regularised logistic regression per horizon, refit every hour on settled live windows only (only they have the market price at issue), so each probability is made from the past and stored when issued. Until it has 150 settled live windows, and whenever forward validation finds no edge, it returns the market price exactly. A gap to the market is shown only when the model beats the market out of sample: its forward-validation improvement is at least two standard errors and its live record (once it has 100 calls) is not worse than the market's.</p>
+<p>References, kept for comparison: "off-market only" is the same kind of model without the market anchor, on inputs the market's quotes do not contain (BTC's own price path, ETH/SOL returns and mid-window Polymarket prices are left out because they carry BTC's path); "with BTC price path" adds BTC's recent returns, volatility and that last-minute drift. Both use history backfilled from 2026-09-22.</p>
+<p>In the walk-forward replay of the backfill the off-market inputs found no edge: unanchored they stayed at about 50% (Brier 0.2498–0.2500, where always saying 50% scores 0.2500), and anchored to Kalshi's price 60 s after the 15m open (the earliest historical market price) they scored 0.23371, exactly the market's 0.23371. The price-path reference scored 0.2443 (5m) and 0.2495 (15m). Order books, flow, liquidations and Deribit/OKX/Bybit options are being measured live.</p>
 <p>Outcomes come from the Kalshi and Polymarket US settlements (60-second BRTI average before close ≥ the one before open).</p>
 <p>"Market" is the Polymarket US mid (Kalshi for 15m when Polymarket is missing) at the moment the indicator is issued, a few seconds after the open. Brier score: lower is better; always saying 50% scores 0.25. Replay rows are walk-forward predictions on backfilled windows, not live calls.</p>
 </div>
@@ -101,32 +101,42 @@ const NAMES = {
 const GROUP = k => ({ b: 'BTC price', z: 'BRTI', d: 'Derivatives', p: 'Premiums', x: 'Related markets', f: 'Flow/liquidations', o: 'Order books', v: 'Options', m: 'Prediction markets', c: 'Clock' })[k[0]] || '';
 const nm = k => NAMES[k] || k.replace(/_/g, ' ');
 
-const MODEL_LABEL = { base: 'off-market', full: 'off-market + live-only inputs', base_px: '+ BTC price path', full_px: '+ BTC price path, all inputs' };
+const MODEL_LABEL = { mkt: 'market-anchored (headline)', mkt60: 'market-anchored, Kalshi +60 s', base: 'off-market, unanchored', full: 'off-market + live-only, unanchored', base_px: '+ BTC price path', full_px: '+ BTC price path, all inputs' };
 function pickPred(preds, px) { const by = Object.fromEntries((preds || []).map(p => [p.model, p])); return px ? (by.full_px || by.base_px || null) : (by.full || by.base || null); }
+// the market's P(Up): Polymarket mid, else Kalshi mid, only with both sides and a spread of at most 10 points (same rule as the model)
+function mktMid(pb, pa, kb, ka) { const ok = (b, a) => b != null && a != null && a >= b && a - b <= 0.10 && a > 0 && b < 1; return ok(pb, pa) ? (pb + pa) / 2 : ok(kb, ka) ? (kb + ka) / 2 : null; }
 
 function card(h, v, now) {
-  const w = v.window || {}, pr = pickPred(v.preds), px = pickPred(v.preds, true), q0 = (v.quotes || []).find(q => q.off === 0) || (v.quotes || [])[0];
-  const mOpen = q0 ? (mid(q0.pm_bid, q0.pm_ask) ?? mid(q0.k_bid, q0.k_ask)) : null;
+  const w = v.window || {}, hd = v.headline || {}, by = Object.fromEntries((v.preds || []).map(p => [p.model, p]));
+  const hp = by.mkt || null, pr = pickPred(v.preds), px = pickPred(v.preds, true), q0 = (v.quotes || []).find(q => q.off === 0);
+  const mIssue = q0 ? mktMid(q0.pm_bid, q0.pm_ask, q0.k_bid, q0.k_ask) : null;
   const mNow = v.pmNow ? mid(v.pmNow.bid, v.pmNow.ask) : (v.kNow ? mid(v.kNow.bid, v.kNow.ask) : null);
   const strike = w.strike_pm ?? w.strike_brti, brti = state.live.brti ? state.live.brti[1] : null;
   const left = Math.max(0, v.end - now), mm = Math.floor(left / 60), ss = Math.floor(left % 60);
   const diff = strike != null && brti != null ? brti - strike : null;
-  const edge = pr && mOpen != null ? pr.p - mOpen : null;
+  const gap = hd.showGap && hp && mIssue != null ? hp.p - mIssue : null;
+  let sub;
+  if (!hp) sub = v.start < (state.live.firstOpen || 0) ? 'opened before collection' : 'no usable market price at issue';
+  else if (hp.info.unfitted) sub = `= market · the anchored model starts after ${hd.need} settled live windows (${hd.rows} so far)`;
+  else if (hp.info.noEdge) sub = '= market · off-market inputs add nothing in validation';
+  else if (hd.showGap) sub = `beats the market out of sample (validation +${(hp.info.cvEdge * 1000).toFixed(2)} ± ${(hp.info.cvEdgeSE * 1000).toFixed(2)} mnats)`;
+  else sub = 'within noise of the market, so no gap is shown';
   let drivers = '';
-  if (pr && pr.info && pr.info.top) {
-    const mx = Math.max(...pr.info.top.map(t => Math.abs(t[1])), 0.01);
-    drivers = '<div class="drivers"><div class="mute">Top drivers (log-odds)</div>' + pr.info.top.slice(0, 5).map(([k, c]) =>
+  if (hp && !hp.info.unfitted && !hp.info.noEdge && hp.info.top && hp.info.top.length) {
+    const mx = Math.max(...hp.info.top.map(t => Math.abs(t[1])), 0.01);
+    drivers = '<div class="drivers"><div class="mute">Adjustments to the market price (log-odds)</div>' + hp.info.top.slice(0, 5).map(([k, c]) =>
       `<div class="row"><span>${nm(k)} <span class="pill">${GROUP(k)}</span></span><span class="${c > 0 ? 'up' : 'down'}">${c > 0 ? '+' : ''}${c.toFixed(3)}</span></div>
        <div class="bar"><i style="left:${c > 0 ? 50 : 50 - Math.abs(c) / mx * 50}%;width:${Math.abs(c) / mx * 50}%;background:${c > 0 ? 'var(--up)' : 'var(--down)'}"></i></div>`).join('') + '</div>';
   }
-  const kOpen = q0 && q0.k_bid != null ? mid(q0.k_bid, q0.k_ask) : null;
   return `<div class="card">
     <div class="hd"><b>${h} window</b><span class="mute">${tm(v.start)}–${tm(v.end)} UTC · ${mm}:${String(ss).padStart(2, '0')} left</span></div>
     <div class="big">
-      <div><div class="lbl">Indicator P(Up)</div><div class="val ${pr ? (pr.p >= 0.505 ? 'up' : pr.p <= 0.495 ? 'down' : '') : ''}">${pr ? pct(pr.p) : '–'}</div><div class="small mute">${pr ? (pr.info.noEdge ? 'no edge found in validation' : MODEL_LABEL[pr.model] + ' · n=' + (pr.info.n || '?')) : (v.start < (state.live.firstOpen || 0) ? 'opened before collection' : 'no model yet')}</div></div>
-      <div><div class="lbl">Market at open</div><div class="val">${pct(mOpen)}</div><div class="small mute">${edge != null ? 'gap ' + (edge >= 0 ? '+' : '') + (edge * 100).toFixed(1) + ' pts' : (kOpen != null ? 'Kalshi ' + pct(kOpen) : '&nbsp;')}</div></div>
+      <div><div class="lbl">Indicator P(Up)</div><div class="val ${hp ? (hp.p >= 0.505 ? 'up' : hp.p <= 0.495 ? 'down' : '') : ''}">${hp ? pct(hp.p) : '–'}</div></div>
+      <div><div class="lbl">Market at issue</div><div class="val">${pct(mIssue)}</div><div class="small ${gap != null ? (gap > 0 ? 'up' : 'down') : 'mute'}">${gap != null ? 'gap ' + (gap >= 0 ? '+' : '') + (gap * 100).toFixed(1) + ' pts' : '&nbsp;'}</div></div>
     </div>
-    <div class="row"><span class="mute">With BTC price path</span><span>${px ? pct(px.p) : '–'}</span></div>
+    <div class="small mute" style="margin:-4px 0 8px">${sub}</div>
+    <div class="row"><span class="mute">Off-market only (reference)</span><span>${pr ? pct(pr.p) : '–'}</span></div>
+    <div class="row"><span class="mute">With BTC price path (reference)</span><span>${px ? pct(px.p) : '–'}</span></div>
     <div class="row"><span class="mute">Price to beat</span><span>${usd(strike)}</span></div>
     <div class="row"><span class="mute">BRTI now</span><span class="${diff == null ? '' : diff >= 0 ? 'up' : 'down'}">${usd(brti)} ${diff == null ? '' : '(' + (diff >= 0 ? '+' : '') + diff.toFixed(2) + ')'}</span></div>
     <div class="row"><span class="mute">Market now${h === '15m' && v.kNow ? ' (PM / Kalshi)' : ''}</span><span>${pct(mNow)}${h === '15m' && v.kNow ? ' / ' + pct(mid(v.kNow.bid, v.kNow.ask)) : ''}</span></div>
@@ -158,14 +168,14 @@ function tabs(el, items, cur, on) {
 async function loadWindows() {
   tabs($('#wtabs'), HS.map(h => [h, h]), state.wh, k => { state.wh = k; loadWindows(); });
   const rows = await (await fetch(`/api/windows?h=${state.wh}&n=40`, { cache: 'no-store' })).json();
-  const head = '<tr><th>Open (UTC)</th><th>Indicator</th><th>+ price</th><th>Market</th><th>Strike</th><th>Settle</th><th>Result</th><th>Call</th></tr>';
+  const head = '<tr><th>Open (UTC)</th><th>Indicator</th><th>Market</th><th>Off-market</th><th>+ price</th><th>Strike</th><th>Settle</th><th>Result</th><th>Call</th></tr>';
   $('#wtable').innerHTML = head + rows.map(r => {
-    const p = r.preds.full ?? r.preds.base, ppx = r.preds.full_px ?? r.preds.base_px, q = r.quotes[0] || r.quotes[10] || r.quotes[60];
-    const m = q ? (mid(q[0], q[1]) ?? mid(q[2], q[3])) : null;
+    const hp = r.preds.mkt ?? r.preds.mkt60, po = r.preds.full ?? r.preds.base, ppx = r.preds.full_px ?? r.preds.base_px, q = r.quotes[0] || r.quotes[60];
+    const m = q ? mktMid(q[0], q[1], q[2], q[3]) : null, p = hp;
     const res = r.up == null ? '<span class="mute">open</span>' : r.up ? '<span class="up">Up</span>' : '<span class="down">Down</span>';
     const call = r.up == null || p == null || p === 0.5 ? '' : ((p > 0.5) === (r.up === 1) ? '✓' : '✗');
     const d = new Date(r.start * 1000);
-    return `<tr><td>${d.toISOString().slice(5, 10)} ${tm(r.start)}${r.origin !== 'live' ? ' <span class="pill">replay</span>' : ''}</td><td>${pct(p)}</td><td>${pct(ppx)}</td><td>${pct(m)}</td><td>${usd(r.strike)}</td><td>${usd(r.settle)}</td><td>${res}</td><td>${call}</td></tr>`;
+    return `<tr><td>${d.toISOString().slice(5, 10)} ${tm(r.start)}${r.origin !== 'live' ? ' <span class="pill">replay</span>' : ''}</td><td>${pct(p)}</td><td>${pct(m)}</td><td>${pct(po)}</td><td>${pct(ppx)}</td><td>${usd(r.strike)}</td><td>${usd(r.settle)}</td><td>${res}</td><td>${call}</td></tr>`;
   }).join('');
 }
 
@@ -195,7 +205,7 @@ function reliability(s) {
 async function loadRecord() {
   tabs($('#rtabs'), [['live', 'Live calls'], ['replay', 'Backfill replay']], state.rorigin, k => { state.rorigin = k; loadRecord(); });
   const rec = await (await fetch(`/api/record?origin=${state.rorigin}`, { cache: 'no-store' })).json();
-  const MO = ['full', 'base', 'full_px', 'base_px'];
+  const MO = ['mkt', 'mkt60', 'full', 'base', 'full_px', 'base_px'];
   rec.sort((a, b) => HS.indexOf(a.h) - HS.indexOf(b.h) || MO.indexOf(a.model) - MO.indexOf(b.model));
   if (!rec.length) { $('#rec').innerHTML = ''; $('#rsum').textContent = state.rorigin === 'live' ? 'No settled live calls yet. Live calls start once a model exists and their windows settle.' : 'No replay rows yet.'; return; }
   $('#rsum').textContent = '';
