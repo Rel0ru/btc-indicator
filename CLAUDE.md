@@ -8,13 +8,13 @@ calibration record. README.md documents data sources, the settlement rule, the m
 
 - `src/worker.js`: routes `/api/*` to the DO (`idFromName('main')`, `locationHint: 'weur'`), cron every minute pings it.
 - `src/collector.js`: DO. Alarm scheduler (snapshot at T+1.5 s for every 5-min open T, quotes at +10/30/60/120 s,
-  minute housekeeping: flow flush, outcome resolution). Hourly refit: 15 jobs (3 horizons × 5 live kinds) queued at minute
+  minute housekeeping: flow flush, outcome resolution). Hourly refit: 18 jobs (3 horizons × 6 live kinds) queued at minute
   6, one per minute at 60-180 s into a 5-min block; each logs rows and features to `log` (kind `fit`). Training data
   is streamed from SQLite into typed columns, capped at 120 days. The Workers clock does not advance during
   computation, so time refits from outside: wall time of `POST /api/admin/refit` (2.3 s for six models on 2026-12-10;
   a 128 MB-heap benchmark with 60 days of live rows put the heaviest single job at 9.4 s). Sockets: btc-window `/api/ws`
   (BRTI, PM/Kalshi quotes), OKX, Bybit, Coinbase. SQLite tables: `brti`, `snaps`, `windows`, `quotes`, `preds`,
-  `flow`, `models`, `log`.
+  `flow`, `models`, `gates`, `log`.
 - `src/sources.js`: REST inputs per snapshot. `src/features.js`: feature definitions shared by live and backfill.
   `src/model.js`: logistic regression, walk-forward refits. `src/util.js`: slugs/tickers, settlement rule.
 - `public/index.html`: the whole page (inline CSS/JS).
@@ -35,7 +35,9 @@ calibration record. README.md documents data sources, the settlement rule, the m
   from those rows. Replay rows have `origin = 'replay'` and are shown separately.
 - The headline is the market-anchored model (`mkt`): logit offset = the market price at issue, captured once in the
   snapshot (`quoteAt`) and stored as quote offset 0. Never compare an unanchored model's probability with the market
-  as if the difference were an edge; the page shows a gap only under the `headline().showGap` rule.
+  as if the difference were an edge; the page shows a gap only under the `headline().showGap` rule, which needs the
+  edge confirmed on calls issued after the model first passed validation (`gates` table, `gateStatus`, never reset).
+  `mkt_px` is the anchored reference with BTC's price path only.
 - A backfillable feature added later may be patched into stored live snapshots (`/api/admin/ingest` `patches`,
   computed from the same endpoints for those opens) so models can use it at once; backfill snapshots can be rebuilt
   with `replace: true`. Neither touches issued predictions.

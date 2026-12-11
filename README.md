@@ -75,11 +75,19 @@ off-market inputs move the outcome beyond it: logit(P) = logit(market at issue) 
   (offset 0), so the model and its record compare against exactly what the model started from.
 - Trained on settled live windows only, because only they have the market price at issue. Until 150 exist, and
   whenever no penalty beats the market in validation, it returns the market price exactly.
-- `beats` means the forward-validation improvement over the market is at least two standard errors. The page shows a
-  gap only when the call's model `beats` and its live record, once it has 100 settled calls, is not worse than the
-  market's (`headline` in `/api/live`).
-- `mkt60` (replay only) is the same on backfilled 15m windows, anchored to Kalshi's price 60 s after the open (the
-  earliest historical market price) with the backfillable off-market inputs.
+- `beats` means the forward-validation improvement over the market is at least two standard errors. That test is
+  repeated at every hourly refit, on blocks of about 75 windows at 150 rows, with the best of 8 penalties, so it will
+  pass by chance eventually. The first pass is recorded (`gates` table, never reset), and the edge must then also
+  hold on the calls issued after it in which the model adjusted the market price: at least 100 settled calls with a
+  log-loss improvement over the market of two standard errors (`gateStatus` in `src/model.js`). Until then the card
+  marks the edge provisional and shows no gap. The gap is shown only when the current call's model `beats`, the gate
+  is confirmed, and the whole live record, once it has 100 settled calls, is not worse than the market's
+  (`headline` in `/api/live`).
+- `mkt_px` (reference) starts from the same market price and adds only BTC's price path (returns, volatility, the last
+  minute's drift against the 60-s strike, BRTI vs strike, ETH/SOL returns, mid-window prices). It tests whether the
+  market at issue fully prices that path; with no validated edge it equals the market.
+- `mkt60` and `mkt60_px` (replay only) are the same two on backfilled 15m windows, anchored to Kalshi's price 60 s
+  after the open (the earliest historical market price), with backfillable inputs.
 
 ### References
 
@@ -91,17 +99,21 @@ returns, which track BTC's last-minute drift against the strike (definition chan
 | Kind | Inputs | Starts |
 | --- | --- | --- |
 | `mkt` (headline) | market price at issue + every off-market input (books, options, flow, liquidations, positioning, premiums, Deribit, clock) | after 150 settled live windows of the horizon; the market price until then |
+| `mkt_px` (reference) | market price at issue + BTC's price path only | same |
 | `base` (reference) | unanchored; backfillable off-market inputs: funding history, Bitfinex positions, premiums, DVOL, Deribit funding, futures/dollar, clock | now (backfill) |
 | `full` (reference) | unanchored; adds live-only inputs | after 400 live windows of the horizon |
 | `base_px`, `full_px` (reference) | the same plus BTC's price path: returns, volatility, last-minute drift vs the 60-s strike, BRTI vs strike | same |
 
 Walk-forward replay on the backfill (2026-09-22 → 2026-12-10, Brier score, always-50 % = 0.25000):
 
-| Horizon | Windows | Off-market (`base`) | + price path (`base_px`) | Anchored to Kalshi +60 s (`mkt60`) | That market |
-| --- | --- | --- | --- | --- | --- |
-| 5m | 13,666 | 0.24982 | 0.24433 | – | – |
-| 15m | 7,096 | 0.24999 | 0.24946 | 0.23371 (6,045 windows) | 0.23371 |
-| 1h | 1,560 | 0.25001 | 0.25013 | – | – |
+| Horizon | Windows | Off-market (`base`) | + price path (`base_px`) | Anchored, off-market (`mkt60`) | Anchored + price path (`mkt60_px`) | That market (Kalshi +60 s) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 5m | 13,666 | 0.24982 | 0.24433 | – | – | – |
+| 15m | 7,096 | 0.24999 | 0.24946 | 0.23371 (6,045 windows) | 0.23371 | 0.23371 |
+| 1h | 1,560 | 0.25001 | 0.25013 | – | – | – |
+
+Neither anchored replay model passed the 2-SE gate at any of its daily refits. The market 60 s after the open already
+prices BTC's path up to the open; whether the market a few seconds after the open does is measured live (`mkt_px`).
 
 The historical off-market inputs show no detectable edge, either alone or beyond the market's price. The live-only
 inputs (order books, streamed flow and liquidations, options, OKX/Bybit positioning, Kalshi's ladder) are tested by the

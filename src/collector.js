@@ -5,7 +5,7 @@
 import { H, HORIZONS, BTCW, pmSlug, kTicker, round2, mean, upOf, marketMid } from './util.js';
 import { sourcePlan, relayPlan, fetchAll } from './sources.js';
 import { computeFeatures, bars } from './features.js';
-import { predictAll, fitData, newData, addRow, candidateNames, MODEL_KINDS, MAX_DAYS } from './model.js';
+import { predictAll, fitData, newData, addRow, candidateNames, MODEL_KINDS, MAX_DAYS, gateStatus } from './model.js';
 
 const QUOTE_OFFS = [10, 30, 60, 120];
 const RELAY_KEYS = Object.keys(relayPlan(0));
@@ -29,6 +29,8 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS flow (m INTEGER, venue TEXT, tb REAL, ts REAL, n INTEGER, liq_l REAL, liq_s REAL, up INTEGER, o REAL, h REAL, l REAL, c REAL, PRIMARY KEY (m, venue))',
   'CREATE TABLE IF NOT EXISTS models (h TEXT, kind TEXT, fitted_at INTEGER, spec TEXT, PRIMARY KEY (h, kind))',
   'CREATE TABLE IF NOT EXISTS log (at INTEGER, kind TEXT, msg TEXT)',
+  // first time an anchored model passed its validation gate (never reset): later calls must confirm the edge
+  'CREATE TABLE IF NOT EXISTS gates (h TEXT, kind TEXT, pass_at INTEGER, cv_edge REAL, cv_se REAL, n INTEGER, PRIMARY KEY (h, kind))',
 ];
 
 export class Collector {
@@ -330,6 +332,10 @@ export class Collector {
     if (!spec) return null;
     (this.models[h] ||= {})[kind] = spec;
     this.sql.exec('INSERT OR REPLACE INTO models (h, kind, fitted_at, spec) VALUES (?,?,?,?)', h, kind, Date.now(), JSON.stringify(spec));
+    if (spec.offset && spec.beats) {
+      const first = this.sql.exec('INSERT OR IGNORE INTO gates (h, kind, pass_at, cv_edge, cv_se, n) VALUES (?,?,?,?,?,?)', h, kind, Date.now(), spec.cvEdge, spec.cvEdgeSE, spec.n).rowsWritten;
+      if (first) this.log('gate', `${h} ${kind} first passed validation: edge ${spec.cvEdge} se ${spec.cvEdgeSE} n ${spec.n}`);
+    }
     return { n: spec.n, feats: spec.names.length, lambda: spec.lambda };
   }
 
@@ -362,16 +368,36 @@ export class Collector {
   // Headline (market-anchored) status for a horizon. The gap to the market is shown only when the model beats the
   // market out of sample: its forward validation improvement is at least two standard errors, and its live record,
   // once it has 100 settled calls, is not worse than the market's.
+  // Gate for an anchored model: first validation pass (if any) and how its later adjusting calls did against the market
+  gate(h, kind) {
+    const g = this.sql.exec('SELECT * FROM gates WHERE h = ? AND kind = ?', h, kind).toArray()[0];
+    if (!g) return { status: 'none' };
+    const calls = [];
+    for (const r of this.sql.exec(`SELECT p.p, p.info, w.up, q.pm_bid, q.pm_ask, q.k_bid, q.k_ask FROM preds p JOIN windows w ON w.h = p.h AND w.start = p.start
+        JOIN quotes q ON q.h = p.h AND q.start = p.start AND q.off = 0 WHERE p.h = ? AND p.model = ? AND p.origin = 'live' AND p.issued_at > ? AND w.up IS NOT NULL`, h, kind, g.pass_at)) {
+      const info = JSON.parse(r.info || '{}'), m = marketMid(r);
+      if (info.unfitted || info.noEdge || m == null) continue;              // only calls where the model adjusted the market
+      calls.push({ p: r.p, m, y: r.up });
+    }
+    return { passAt: g.pass_at, passEdge: g.cv_edge, passSE: g.cv_se, ...gateStatus(calls) };
+  }
+
+  // Headline (market-anchored) status for a horizon. The gap to the market is shown only when the current call's model
+  // passes validation (improvement >= 2 SE), the edge has been confirmed on calls issued after its first pass, and the
+  // whole live record, once it has 100 settled calls, is not worse than the market's.
   headline(h, preds) {
-    const pr = preds.find(p => p.model === 'mkt'), spec = (this.models[h] || {}).mkt || null;
-    if (!this.recCache || Date.now() - this.recCache.at > 60000) this.recCache = { at: Date.now(), val: this.record('live') };
+    const pr = preds.find(p => p.model === 'mkt'), spec = (this.models[h] || {}).mkt || null, spx = (this.models[h] || {}).mkt_px || null;
+    if (!this.recCache || Date.now() - this.recCache.at > 60000) this.recCache = { at: Date.now(), val: this.record('live'), gates: {} };
+    const gc = this.recCache.gates, gk = k => (gc[h + k] ||= this.gate(h, k));
     const lr = this.recCache.val.find(r => r.h === h && r.model === 'mkt') || null;
     const liveMkt = lr && lr.mkt ? { n: lr.mkt.n, dBrier: lr.mkt.dBrier, se: lr.mkt.dBrierSE } : null;
     const liveOk = !liveMkt || liveMkt.n < 100 || liveMkt.dBrier < 0;
     const have = this.sql.exec(`SELECT count(*) n FROM windows w JOIN snaps s ON s.t = w.start JOIN quotes q ON q.h = w.h AND q.start = w.start AND q.off = 0
       WHERE w.h = ? AND w.up IS NOT NULL AND s.origin = 'live' AND ((q.pm_ask - q.pm_bid BETWEEN 0 AND 0.10) OR (q.k_ask - q.k_bid BETWEEN 0 AND 0.10))`, h).one().n;
-    return { showGap: !!(pr && pr.info && pr.info.beats && liveOk), liveOk, live: liveMkt, rows: have, need: MODEL_KINDS.mkt.minRows,
-      spec: spec ? { n: spec.n, noEdge: !!spec.noEdge, beats: !!spec.beats, cvEdge: spec.cvEdge, cvEdgeSE: spec.cvEdgeSE, fittedAt: spec.fittedAt } : null };
+    const gate = gk('mkt');
+    const st = s2 => s2 ? { n: s2.n, noEdge: !!s2.noEdge, beats: !!s2.beats, cvEdge: s2.cvEdge, cvEdgeSE: s2.cvEdgeSE, fittedAt: s2.fittedAt } : null;
+    return { showGap: !!(pr && pr.info && pr.info.beats && gate.status === 'confirmed' && liveOk), gate, liveOk, live: liveMkt, rows: have, need: MODEL_KINDS.mkt.minRows,
+      spec: st(spec), px: { spec: st(spx), gate: gk('mkt_px') } };
   }
 
   windowsList(h, n, origin) {

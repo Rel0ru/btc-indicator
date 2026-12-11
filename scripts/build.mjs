@@ -103,15 +103,20 @@ for (const h of ['5m', '15m', '1h']) {
   const { marketMid } = await import('../src/util.js');
   const kc = new Map(jsonl(`${outDir}/k_candles.jsonl`).filter(r => r['60']).map(r => [r.start, marketMid({ k_bid: r['60'][0], k_ask: r['60'][1] })]));
   const rows = windows.filter(w => w.h === '15m' && snaps.has(w.start) && kc.get(w.start) != null).map(w => ({ start: w.start, end: w.end, up: w.up, origin: 'backfill', feats: snaps.get(w.start), mkt: kc.get(w.start) }));
-  let spec = null, nPred = 0;
-  if (rows.length) for (let day = Math.floor(rows[0].start / 86400) * 86400 + 86400; day <= rows[rows.length - 1].start; day += 86400) {
-    spec = fitKind(rows.filter(r => r.end <= day), 'mkt60', day);
-    if (!spec) continue;
-    for (const r of rows) if (r.start >= day && r.start < day + 86400) { const pr = predict(spec, r.feats, r.mkt); if (pr) { preds.push({ h: '15m', start: r.start, model: 'mkt60', issued_at: r.start * 1000, p: pr.p, info: pr.info, origin: 'replay' }); nPred++; } }
+  const mk = new Map(rows.map(r => [r.start, r]));
+  for (const kind of ['mkt60', 'mkt60_px']) {
+    let spec = null, passes = 0;
+    if (rows.length) for (let day = Math.floor(rows[0].start / 86400) * 86400 + 86400; day <= rows[rows.length - 1].start; day += 86400) {
+      spec = fitKind(rows.filter(r => r.end <= day), kind, day);
+      if (!spec) continue;
+      if (spec.beats) passes++;
+      for (const r of rows) if (r.start >= day && r.start < day + 86400) { const pr = predict(spec, r.feats, r.mkt); if (pr) preds.push({ h: '15m', start: r.start, model: kind, issued_at: r.start * 1000, p: pr.p, info: pr.info, origin: 'replay' }); }
+    }
+    let bm = 0, bk = 0; const ps = preds.filter(p => p.model === kind);
+    for (const p of ps) { const r = mk.get(p.start); bm += (p.p - r.up) ** 2; bk += (r.mkt - r.up) ** 2; }
+    console.log('15m', kind, 'replay n', ps.length, 'brier', (bm / ps.length).toFixed(5), 'market(+60s)', (bk / ps.length).toFixed(5), 'days passing the 2-SE gate', passes, 'last lambda', spec && spec.lambda, 'beats', spec && spec.beats, 'cvEdge', spec && spec.cvEdge && spec.cvEdge.toFixed(5), '±', spec && spec.cvEdgeSE && spec.cvEdgeSE.toFixed(5));
+    if (spec) console.log('   top', spec.names.map((k, j) => [k, spec.beta[j + 1]]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 8).map(([k, v]) => k + ':' + v.toFixed(3)).join(' '));
   }
-  let bm = 0, bk = 0; const mk = new Map(rows.map(r => [r.start, r])); const ps = preds.filter(p => p.model === 'mkt60');
-  for (const p of ps) { const r = mk.get(p.start); bm += (p.p - r.up) ** 2; bk += (r.mkt - r.up) ** 2; }
-  console.log('15m mkt60 replay n', ps.length, 'brier', (bm / ps.length).toFixed(5), 'market(+60s)', (bk / ps.length).toFixed(5), 'last lambda', spec && spec.lambda, 'noEdge', spec && spec.noEdge, 'beats', spec && spec.beats, 'cvEdge', spec && spec.cvEdge && spec.cvEdge.toFixed(5), '±', spec && spec.cvEdgeSE && spec.cvEdgeSE.toFixed(5));
 }
 fs.writeFileSync(`${outDir}/built.json`, JSON.stringify({ windows, snaps: [...snaps].map(([t, feats]) => ({ t, feats, origin: 'backfill' })), preds }));
 

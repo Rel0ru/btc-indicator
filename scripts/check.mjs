@@ -66,4 +66,11 @@ assert.deepEqual(fitKind(data, 'base', T).names, []);
   const { predictAll } = await import('../src/model.js'); assert.equal(predictAll({}, {}, 0.37).mkt.p, 0.37);
   const { marketMid } = await import('../src/util.js');
   assert.ok(Math.abs(marketMid({ pm_bid: 0.40, pm_ask: 0.42 }) - 0.41) < 1e-12); assert.ok(Math.abs(marketMid({ pm_bid: 0.01, pm_ask: 0.99, k_bid: 0.5, k_ask: 0.52 }) - 0.51) < 1e-12); assert.equal(marketMid({ pm_bid: 0.01, pm_ask: 0.99 }), null); }
+// confirmation gate: provisional until CONFIRM_N later adjusting calls; confirmed only with an edge of 2 SE
+{ const { gateStatus, CONFIRM_N } = await import('../src/model.js');
+  const mk = (n, good) => Array.from({ length: n }, (_, i) => { const y = i % 2, m = 0.5; return { m, y, p: good ? (y ? 0.6 : 0.4) : (y ? 0.45 : 0.55) }; });
+  assert.equal(gateStatus(mk(CONFIRM_N - 1, true)).status, 'provisional');
+  assert.equal(gateStatus(mk(CONFIRM_N, true)).status, 'confirmed');
+  assert.equal(gateStatus(mk(CONFIRM_N, false)).status, 'not holding');
+  assert.equal(gateStatus([]).status, 'provisional'); }
 console.log('checks passed');

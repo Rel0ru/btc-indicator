@@ -21,10 +21,29 @@ export const MODEL_KINDS = {
   // off-market inputs move the outcome beyond it. Live rows only, because only they have the market price at issue.
   // With no validated edge it returns the market price exactly.
   mkt: { test: n => !NOT_FEATURES.test(n) && !SKIP.test(n) && !PRICE_PATH.test(n), minRows: 150, origin: 'live', offset: true },
-  // mkt60 (replay only): the same on backfilled 15m windows, anchored to Kalshi's price 60 s after the open (the
-  // earliest historical market price), with the backfillable off-market inputs
+  // mkt_px (reference): the market price at issue plus BTC's price path only (returns, volatility, the last minute's
+  // drift against the 60-s strike, BRTI vs strike, ETH/SOL returns, mid-window prices). Tests whether the market at
+  // issue fully prices that path.
+  mkt_px: { test: n => PRICE_PATH.test(n) && !NOT_FEATURES.test(n), minRows: 150, origin: 'live', offset: true },
+  // mkt60 / mkt60_px (replay only): the same two on backfilled 15m windows, anchored to Kalshi's price 60 s after the
+  // open (the earliest historical market price), with backfillable inputs
   mkt60: { test: n => BACKFILLABLE.test(n) && !PRICE_PATH.test(n), minRows: 300, origin: null, offset: true, replayOnly: true },
+  mkt60_px: { test: n => BACKFILLABLE.test(n) && PRICE_PATH.test(n), minRows: 300, origin: null, offset: true, replayOnly: true },
 };
+
+// Confirmation of an anchored edge. The 2-SE validation gate is re-tested every hour on small blocks with the best of
+// several penalties, so it will pass by chance eventually. After the first pass, the edge must also hold on calls
+// issued later: calls = [{p, m, y}] are the model's settled calls issued after that pass in which it adjusted the
+// market price. Confirmed once there are CONFIRM_N of them and their log-loss improvement over the market is at least
+// two standard errors; provisional before that.
+export const CONFIRM_N = 100;
+export function gateStatus(calls) {
+  const d = calls.map(c => { const ll = (q, y) => -(y ? Math.log(Math.min(Math.max(q, 1e-6), 1 - 1e-6)) : Math.log(Math.min(Math.max(1 - q, 1e-6), 1 - 1e-6))); return ll(c.m, c.y) - ll(c.p, c.y); });
+  const n = d.length, edge = n ? d.reduce((a, x) => a + x, 0) / n : null;
+  const se = n > 1 ? Math.sqrt(d.reduce((a, x) => a + (x - edge) ** 2, 0) / (n - 1) / n) : null;
+  const status = n >= CONFIRM_N ? (edge > 2 * se ? 'confirmed' : edge <= 0 ? 'not holding' : 'provisional') : 'provisional';
+  return { n, need: CONFIRM_N, edge, se, status };
+}
 export const MAX_DAYS = 120;                          // at a 45-day half-life, older rows weigh under 1/6
 const LAMBDAS = [100000, 30000, 10000, 3000, 1000, 300, 100, 30];   // strongest first: each fit warm-starts the next
 const HALF_LIFE_DAYS = 45;
@@ -160,10 +179,10 @@ export function predict(spec, feats, mkt = null) {
   return { p, info: { fittedAt: spec.fittedAt, n: spec.n, lambda: spec.lambda, noEdge: !!spec.noEdge, beats: !!spec.beats, cvEdge: spec.cvEdge, cvEdgeSE: spec.cvEdgeSE, mkt: spec.offset ? mkt : undefined, missing: miss, nFeat: spec.names.length, top: contrib.map(([k, v]) => [k, Math.round(v * 1e4) / 1e4]) } };
 }
 
-// every fitted model, plus the headline mkt: before it can be fitted it returns the market price (marked unfitted)
+// every fitted model, plus the anchored ones: before they can be fitted they return the market price (marked unfitted)
 export function predictAll(models, feats, mkt = null) {
   const out = {};
   for (const [kind, spec] of Object.entries(models || {})) { if (spec && spec.names && !(MODEL_KINDS[kind] || {}).replayOnly) { try { const r = predict(spec, feats, mkt); if (r) out[kind] = r; } catch (e) {} } }
-  if (!out.mkt && mkt > 0 && mkt < 1) out.mkt = { p: mkt, info: { unfitted: true, noEdge: true, beats: false, mkt } };
+  for (const k of ['mkt', 'mkt_px']) if (!out[k] && mkt > 0 && mkt < 1) out[k] = { p: mkt, info: { unfitted: true, noEdge: true, beats: false, mkt } };
   return out;
 }
