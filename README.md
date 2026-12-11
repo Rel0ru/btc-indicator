@@ -80,13 +80,14 @@ The reference models show how much of an edge is settlement mechanics: the strik
 before the open, so BTC's last-minute drift already tilts the outcome, and that tilt is what moves the market off
 50 % at the open.
 
-Walk-forward replay on the backfill (2026-09-22 → 2026-12-10, Brier score, always-50 % = 0.25000):
+Walk-forward replay on the backfill (2026-09-22 → 2026-12-10, Brier score, always-50 % = 0.25000; includes DVOL and
+Deribit funding history since 2026-12-11):
 
 | Horizon | Windows | Indicator (`base`) | Reference (`base_px`) |
 | --- | --- | --- | --- |
-| 5m | 13,666 | 0.24986 (maximum shrinkage: about 50 %) | 0.24408 (56.4 % of calls right) |
-| 15m | 7,096 | 0.25000 (flat 50 %) | 0.24936 (53.0 %) |
-| 1h | 1,560 | 0.25000 (flat 50 %) | 0.25019 (flat) |
+| 5m | 13,666 | 0.24982 (maximum shrinkage: about 50 %) | 0.24433 (56.0 % of calls right) |
+| 15m | 7,096 | 0.24999 (flat 50 %) | 0.24946 (52.4 %) |
+| 1h | 1,560 | 0.25001 (flat 50 %) | 0.25013 (flat) |
 
 The historical off-market inputs show no detectable edge at the open. The live-only inputs (order books, streamed
 flow and liquidations, options, OKX/Bybit positioning, Kalshi's ladder) are tested as live windows accumulate.
