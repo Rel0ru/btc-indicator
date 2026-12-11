@@ -92,6 +92,29 @@ async function hlFunding() {
   save('hl_fund', [...out.values()].sort((a, b) => a.time - b.time));
 }
 
+// Deribit DVOL 1-min candles, paged backwards with `continuation`; kept in the live response shape {result: {data}}
+async function deribitDvol() {
+  if (have('drb_dvol')) return;
+  const out = new Map(); let end = T1 * 1000;
+  while (end > T0 * 1000) {
+    const j = await get(`https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&resolution=60&start_timestamp=${T0 * 1000}&end_timestamp=${end}`);
+    const d = (j.result && j.result.data) || []; if (!d.length) break;
+    for (const x of d) out.set(x[0], x);
+    const cont = j.result.continuation, first = Math.min(...d.map(x => x[0]));
+    end = cont && cont < end ? cont : first - 1; if (first <= T0 * 1000) break; await sleep(150);
+  }
+  save('drb_dvol', { result: { data: [...out.values()].sort((a, b) => a[0] - b[0]) } });
+}
+async function deribitFunding() {
+  if (have('drb_fund')) return;
+  const out = new Map();
+  for (let s = (T0 - 86400) * 1000; s < T1 * 1000; s += 20 * 86400000) {
+    const j = await get(`https://www.deribit.com/api/v2/public/get_funding_rate_history?instrument_name=BTC-PERPETUAL&start_timestamp=${s}&end_timestamp=${Math.min(s + 20 * 86400000, T1 * 1000)}`);
+    for (const x of j.result || []) out.set(x.timestamp, x); await sleep(200);
+  }
+  save('drb_fund', { result: [...out.values()].sort((a, b) => a.timestamp - b.timestamp) });
+}
+
 const jobs = [
   () => okx('okx_c_spot', 'history-candles?instId=BTC-USDT'),
   () => okx('okx_c_swap', 'history-candles?instId=BTC-USDT-SWAP'),
@@ -103,9 +126,9 @@ const jobs = [
   () => bitfinex('bfx_c', 'candles/trade:1m:tBTCUSD'), () => bitfinex('bfx_long', 'stats1/pos.size:1m:tBTCUSD:long'), () => bitfinex('bfx_short', 'stats1/pos.size:1m:tBTCUSD:short'),
   () => upbit('upb_btc', 'KRW-BTC'), () => upbit('upb_usdt', 'KRW-USDT'),
   () => yahoo('yf_nq', 'NQ=F'), () => yahoo('yf_es', 'ES=F'), () => yahoo('yf_dxy', 'DX-Y.NYB'),
-  okxFunding, hlFunding,
+  okxFunding, hlFunding, deribitDvol, deribitFunding,
 ];
 // three lanes so one slow venue does not hold up the rest
-const lanes = [[0, 1, 2], [3, 4, 5], [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]].map(ix => (async () => { for (const i of ix) { try { await jobs[i](); } catch (e) { console.error('job', i, e.message); } } })());
+const lanes = [[0, 1, 2], [3, 4, 5], [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17], [18, 19]].map(ix => (async () => { for (const i of ix) { try { await jobs[i](); } catch (e) { console.error('job', i, e.message); } } })());
 await Promise.all(lanes);
 console.log('download done');

@@ -79,7 +79,14 @@ export class Collector {
         strike_k = coalesce(windows.strike_k, excluded.strike_k), settle_k = coalesce(windows.settle_k, excluded.settle_k),
         up = coalesce(windows.up, excluded.up), up_src = coalesce(windows.up_src, excluded.up_src), resolved_at = coalesce(windows.resolved_at, excluded.resolved_at)`,
         w.h, w.start, w.end, w.strike_pm ?? null, w.settle_pm ?? null, w.strike_k ?? null, w.settle_k ?? null, null, null, w.up ?? null, w.up_src ?? null, w.up == null ? null : Date.now(), w.origin || 'backfill'); n++; }
-      for (const s of b.snaps || []) { this.sql.exec('INSERT OR IGNORE INTO snaps (t, taken_at, feats, src, r2, late, origin) VALUES (?,?,?,?,?,?,?)', s.t, s.taken_at || null, JSON.stringify(s.feats), JSON.stringify(s.src || {}), null, 0, s.origin || 'backfill'); n++; }
+      // backfill snapshots may be replaced (rebuilt with new features); live snapshots never are
+      for (const s of b.snaps || []) {
+        if (b.replace) this.sql.exec("DELETE FROM snaps WHERE t = ? AND origin = 'backfill'", s.t);
+        this.sql.exec('INSERT OR IGNORE INTO snaps (t, taken_at, feats, src, r2, late, origin) VALUES (?,?,?,?,?,?,?)', s.t, s.taken_at || null, JSON.stringify(s.feats), JSON.stringify(s.src || {}), null, 0, s.origin || 'backfill'); n++;
+      }
+      // features added later, computed from the same endpoints for past opens: merged into stored snapshots
+      // (predictions already issued are not touched)
+      for (const pt of b.patches || []) { this.sql.exec('UPDATE snaps SET feats = json_patch(feats, ?) WHERE t = ?', JSON.stringify(pt.set), pt.t); n++; }
       for (const q of b.quotes || []) { this.sql.exec('INSERT OR IGNORE INTO quotes (h, start, off, at, pm_bid, pm_ask, k_bid, k_ask) VALUES (?,?,?,?,?,?,?,?)', q.h, q.start, q.off, q.at || null, q.pm_bid ?? null, q.pm_ask ?? null, q.k_bid ?? null, q.k_ask ?? null); n++; }
       for (const r of b.preds || []) { this.sql.exec('INSERT OR IGNORE INTO preds (h, start, model, issued_at, p, info, origin) VALUES (?,?,?,?,?,?,?)', r.h, r.start, r.model, r.issued_at || null, r.p, JSON.stringify(r.info || {}), r.origin || 'replay'); n++; }
       return json({ ok: true, n });
