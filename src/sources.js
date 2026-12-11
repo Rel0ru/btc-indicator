@@ -73,6 +73,19 @@ export function sourcePlan(T) {
   };
 }
 
+// Deribit refuses Cloudflare egress, so these run on the relay (relay/deribit-relay.mjs on the user's VM), which posts
+// the results, in fetchAll's format, to /api/relay a moment after each open. DVOL and funding end at T.
+export function relayPlan(T) {
+  const d = 'https://www.deribit.com/api/v2/public';
+  return {
+    drb_opt: { url: `${d}/get_book_summary_by_currency?currency=BTC&kind=option` },
+    drb_fut: { url: `${d}/get_book_summary_by_currency?currency=BTC&kind=future` },
+    drb_perp: { url: `${d}/ticker?instrument_name=BTC-PERPETUAL` },
+    drb_dvol: { url: `${d}/get_volatility_index_data?currency=BTC&resolution=60&start_timestamp=${(T - 7500) * 1000}&end_timestamp=${T * 1000}` },
+    drb_fund: { url: `${d}/get_funding_rate_history?instrument_name=BTC-PERPETUAL&start_timestamp=${(T - 12 * 3600) * 1000}&end_timestamp=${T * 1000}` },
+  };
+}
+
 // Fetch every source in parallel (Workers queue beyond 6 open connections). Each result keeps timing and status.
 export async function fetchAll(plan, { timeoutMs = 8000, retries = 3 } = {}) {
   const out = {};

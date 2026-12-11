@@ -1,6 +1,6 @@
 // Feature computation from one snapshot's raw responses. Pure functions: the Worker runs them live at each open and
 // the backfill scripts run them on historical bars shaped the same way, so both sides share one definition.
-import { mean, std, num, etParts } from './util.js';
+import { mean, std, num, etParts, black76 } from './util.js';
 
 const LN = Math.log;
 const isNum = x => typeof x === 'number' && Number.isFinite(x);
@@ -17,6 +17,7 @@ export const bars = {
   kraken: d => { const r = d && d.result; if (!r) return []; const k = Object.keys(r).find(x => x !== 'last'); return (r[k] || []).map(x => ({ t: +x[0], o: +x[1], h: +x[2], l: +x[3], c: +x[4], v: +x[6] })); },
   upbit: d => Array.isArray(d) ? d.map(x => ({ t: Date.parse(x.candle_date_time_utc + 'Z') / 1000, o: +x.opening_price, h: +x.high_price, l: +x.low_price, c: +x.trade_price, v: +x.candle_acc_trade_volume })).reverse() : [],
   hyperliquid: d => Array.isArray(d) ? d.map(x => ({ t: +x.t / 1000, o: +x.o, h: +x.h, l: +x.l, c: +x.c, v: +x.v })) : [],
+  deribitVol: d => { const r = d && (d.result ? d.result.data : d.data || d); return Array.isArray(r) ? r.map(x => ({ t: +x[0] / 1000, o: +x[1], h: +x[2], l: +x[3], c: +x[4], v: null })) : []; },
   yahoo: d => { const r = d && d.chart && d.chart.result && d.chart.result[0]; if (!r || !r.timestamp) return []; const q = r.indicators.quote[0]; return r.timestamp.map((t, i) => ({ t, o: q.open[i], h: q.high[i], l: q.low[i], c: q.close[i], v: q.volume[i] })).filter(b => isNum(b.c)); },
 };
 // keep bars that closed by T (bar [t, t+60) closed when t + 60 <= T), dedupe by minute
@@ -56,6 +57,7 @@ function parseOpt(sym) {     // Bybit BTC-11DEC26-47000-C[-USDT] or OKX BTC-USD-
   if (m) return { exp: Date.UTC(2000 + +m[1], +m[2] - 1, +m[3], 8) / 1000, K: +m[4], cp: m[5] };
   return null;
 }
+function parseFut(sym) { const m = /^BTC-(\d{1,2})([A-Z]{3})(\d{2})$/.exec(sym); return m ? Date.UTC(2000 + +m[3], MON[m[2]], +m[1], 8) / 1000 : null; }
 // rows: [{exp, K, cp, iv, delta, gamma, oi, F}] -> features for the front expiry (>= 4 h away) and the whole chain
 function optFeats(rows, T, S) {
   rows = rows.filter(r => r && isNum(r.iv) && r.iv > 0 && r.exp > T);
@@ -237,6 +239,30 @@ export function computeFeatures(T, raw, ctx = {}) {
   delete f.v_byb_gex; delete f.v_okx_gex;
   f.v_iv_vs_rv = isNum(f.v_byb_iv_front) && isNum(sig) ? LN(f.v_byb_iv_front / (sig * Math.sqrt(525600))) : null;
 
+  // Deribit (via the relay): DVOL, perp funding and basis, futures term basis, and the options chain
+  const dvol = closed(B('drb_dvol', bars.deribitVol), T);
+  f.v_dvol = lastBy(dvol, T);
+  f.v_dvol_d60 = tryf(() => { const a = lastBy(dvol, T - 3600); return isNum(f.v_dvol) && isNum(a) ? f.v_dvol - a : null; });
+  f.v_dvol_rv = isNum(f.v_dvol) && isNum(sig) ? LN(f.v_dvol / 100 / (sig * Math.sqrt(525600))) : null;
+  f.d_drb_fund_last = tryf(() => { const a = (g('drb_fund').result || g('drb_fund')).filter(x => x.timestamp <= T * 1000); return a.length ? +a[a.length - 1].interest_8h * 1e4 : null; });
+  f.d_drb_fund = tryf(() => +g('drb_perp').result.funding_8h * 1e4);
+  f.d_drb_basis = tryf(() => { const t = g('drb_perp').result; return bps(+t.mark_price, +t.index_price); });
+  f.d_drb_fut_ann = tryf(() => {                                      // nearest dated future at least 7 days out, annualised
+    const fs = g('drb_fut').result.map(x => ({ ...x, p: parseFut(x.instrument_name) })).filter(x => x.p && x.p - T >= 7 * 86400).sort((a, b) => a.p - b.p);
+    const x = fs[0]; return x ? (x.mark_price / x.estimated_delivery_price - 1) * 365 * 86400 / (x.p - T) * 1e4 : null;
+  });
+  const drb = safe(() => g('drb_opt').result.map(x => {
+    const p = parseOpt(x.instrument_name); if (!p) return null;
+    const iv = +x.mark_iv / 100, F = +x.underlying_price, gk = black76(F, p.K, iv, (p.exp - T) / 31557600, p.cp);
+    return { ...p, iv, delta: gk && gk.delta, gamma: gk && gk.gamma, oi: +x.open_interest, F, vol: +x.volume_usd };
+  }).filter(Boolean), []);
+  const vd = safe(() => optFeats(drb, T, S), null);
+  if (vd) for (const [k, v] of Object.entries(vd)) f['v_drb_' + k] = isNum(v) ? v : null;
+  if (isNum(f.v_drb_gex)) f.v_drb_lgex = Math.sign(f.v_drb_gex) * LN(1 + Math.abs(f.v_drb_gex) / 1e6);
+  delete f.v_drb_gex;
+  f.v_drb_term = isNum(f.v_drb_iv_2nd) && isNum(f.v_drb_iv_front) ? f.v_drb_iv_2nd - f.v_drb_iv_front : null;
+  f.v_drb_pcr_vol = tryf(() => { let P = 0, C = 0; for (const r of drb) { if (!isNum(r.vol)) continue; if (r.cp === 'P') P += r.vol; else C += r.vol; } return LN((P + 1e4) / (C + 1e4)); });
+
   // streamed taker flow and liquidations (per-minute aggregates from the Durable Object's sockets)
   if (ctx.flow) {
     const win = (k, fld) => ctx.flow.filter(r => r.m >= T - k * 60 && r.m < T).reduce((s, r) => s + (r[fld] || 0), 0);
@@ -278,4 +304,4 @@ function ladderMedian(ev, S) {
 // from ETH/SOL 5-min returns (they track BTC's last-minute drift against the strike), and a window's price mostly
 // encodes BRTI against its strike. Relative moves (x_ethbtc_*) stay off-market.
 export const PRICE_PATH = /^(b_|z_|x_(eth|sol)_r|m_pm_)/;
-export const BACKFILLABLE = /^(c_|b_|x_(eth|sol)_|x_ethbtc|x_(nq|es|dxy)_|p_(bfx|okxusdt|upbit|usdt)|d_okx_(basis|swapprem|vol5|fund_last)|d_hl_fund_last|d_bfx_lsr)/;
+export const BACKFILLABLE = /^(c_|b_|x_(eth|sol)_|x_ethbtc|x_(nq|es|dxy)_|p_(bfx|okxusdt|upbit|usdt)|d_okx_(basis|swapprem|vol5|fund_last)|d_hl_fund_last|d_bfx_lsr|v_dvol|d_drb_fund_last)/;

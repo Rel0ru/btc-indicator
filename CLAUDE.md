@@ -18,6 +18,10 @@ calibration record. README.md documents data sources, the settlement rule, the m
 - `src/sources.js`: REST inputs per snapshot. `src/features.js`: feature definitions shared by live and backfill.
   `src/model.js`: logistic regression, walk-forward refits. `src/util.js`: slugs/tickers, settlement rule.
 - `public/index.html`: the whole page (inline CSS/JS).
+- `relay/deribit-relay.mjs` + `relay/btc-indicator-relay.service`: Deribit relay running on the user's Oracle VM
+  (US-Virginia, reached through its Remote Control session). It fetches `relayPlan(T)` from `src/sources.js` and posts
+  to `/api/relay`, signed with `~/.config/btc-indicator-relay/ed25519.pem`; the Worker secret `RELAY_PUBKEY` holds the
+  public key (`node relay/deribit-relay.mjs --init` prints it). Update it on the VM with `git pull` + restart.
 - `scripts/outcomes.py`, `scripts/kalshi_candles.py`, `scripts/download.mjs`, `scripts/build.mjs`: backfill.
   `scripts/seed_okx_bars.mjs`: refill stream-built OKX bars. `scripts/check.mjs`: checks.
 
@@ -29,7 +33,8 @@ calibration record. README.md documents data sources, the settlement rule, the m
   only if its history can be fetched with the same definition (bars closed by T, same venue and endpoint).
 - Predictions are written once (`INSERT OR IGNORE`) at issue time and never rewritten; the live record is built only
   from those rows. Replay rows have `origin = 'replay'` and are shown separately.
-- Binance and Deribit block Cloudflare egress; Bybit blocks US egress (the DO must stay in `weur`).
+- Binance and Deribit block Cloudflare egress; Bybit blocks US egress (the DO must stay in `weur`). Deribit comes
+  through the relay; Binance also blocks the VM (US), so it is not used.
 - Coinbase REST 1-min candles lag ~3 min and Coinbase often returns 429 to Workers; live Coinbase BTC-USD and USDT-USD
   bars come from the Advanced Trade stream (`flow` venues `cb`, `cbu`; the classic ws-feed sends Workers no matches).
   OKX REST candles are often 429 too: OKX bars are also built from its trade/mark/index streams (`ox_*`) and merged

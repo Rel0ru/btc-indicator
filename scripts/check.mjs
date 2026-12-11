@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 
-for (const f of ['src/worker.js', 'src/collector.js', 'src/features.js', 'src/model.js', 'src/sources.js', 'src/util.js', 'scripts/build.mjs', 'scripts/download.mjs', 'scripts/seed_okx_bars.mjs'])
+for (const f of ['src/worker.js', 'src/collector.js', 'src/features.js', 'src/model.js', 'src/sources.js', 'src/util.js', 'scripts/build.mjs', 'scripts/download.mjs', 'scripts/seed_okx_bars.mjs', 'relay/deribit-relay.mjs'])
   execFileSync(process.execPath, ['--check', f], { stdio: 'inherit' });
 const html = fs.readFileSync('public/index.html', 'utf8'), m = html.match(/<script>([\s\S]*?)<\/script>/);
 fs.writeFileSync('/tmp/btc-indicator-inline.js', m[1]);
@@ -47,4 +47,8 @@ assert.deepEqual(fitKind(data, 'base', T).names, []);
 // columnar path gives the same model as the row path
 { const D = newData(['b_r15z', 'b_r5z'], data.length); for (const r of data) addRow(D, r.start, r.up, false, r.feats);
   const s2 = fitData(D, 'base_px', T); assert.deepEqual(s2.names, spec.names); assert.ok(Math.abs(s2.beta[1] - spec.beta[1]) < 1e-9); }
+// Deribit option rows get Black-76 greeks; futures basis uses the nearest future at least 7 days out
+{ const { black76 } = await import('../src/util.js'); const g = black76(50000, 50000, 0.6, 7 / 365, 'C'); assert.ok(g.delta > 0.5 && g.delta < 0.53 && g.gamma > 0);
+  const f2 = computeFeatures(T, { drb_perp: { result: { funding_8h: 0.0001, mark_price: 100.1, index_price: 100 } }, drb_dvol: { result: { data: [[(T - 120) * 1000, 70, 70, 70, 70], [(T - 60) * 1000, 71, 71, 71, 71], [T * 1000, 99, 99, 99, 99]] } } }, {});
+  assert.equal(f2.d_drb_fund, 1); assert.ok(Math.abs(f2.d_drb_basis - 10) < 1e-6); assert.equal(f2.v_dvol, 71); }
 console.log('checks passed');

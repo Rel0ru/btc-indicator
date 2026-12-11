@@ -39,7 +39,15 @@ BTC-USDT, BTC-USDT-SWAP, ETH-USDT and SOL-USDT trades, the swap's mark price and
 builds the same 1-minute OHLCV bars from them (`flow` rows `ox_*`). At each open REST candles are used where the
 request succeeded and stream bars fill the rest (`_bars` in each snapshot records the counts).
 
-Binance and Deribit refuse Cloudflare egress (HTTP 403/451 from every Worker region tested), so they are absent.
+Deribit (the main BTC options venue) refuses Cloudflare egress, so a relay on the user's Oracle VM
+(`relay/deribit-relay.mjs`, systemd unit in `relay/`) fetches Deribit's option chain, futures, perpetual ticker,
+DVOL and funding history 0.8 s after each open and posts them to `POST /api/relay`, gzip'd and signed with an
+Ed25519 key that never leaves the VM (the Worker holds only the public key, secret `RELAY_PUBKEY`). The snapshot
+waits up to 4 s for that post. DVOL and Deribit funding history are backfilled with the same endpoints; the option
+chain features (front ATM vol, term slope, 25-delta risk reversal from Black-76 deltas, put/call open interest and
+volume, dealer gamma proxy, max pain) are live-only.
+
+Binance refuses both Cloudflare and the VM (US); Binance and Deribit refuse Cloudflare egress (HTTP 403/451 from every Worker region tested), so they are absent.
 Bybit refuses US egress; the Durable Object is created with location hint `weur` for that reason. Coinbase's REST
 1-minute candles lag about three minutes, so live Coinbase bars are built from its trade stream.
 

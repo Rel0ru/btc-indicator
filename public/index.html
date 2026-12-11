@@ -140,7 +140,9 @@ function renderLive() {
   $('#cards').innerHTML = HS.map(h => card(h, L.horizons[h], now)).join('');
   const st = L.streams || {}, names = { btcw: 'BRTI', okx: 'OKX', byb: 'Bybit', cb: 'Coinbase' };
   const sn = L.lastSnap;
+  const rl = L.relay, rlOk = rl && rl.lastAt && Date.now() - rl.lastAt < 420000;
   $('#status').innerHTML = Object.entries(names).map(([k, n]) => `<span class="dot ${st[k] && st[k].up ? 'ok' : 'bad'}"></span>${n}`).join('') +
+    (rl ? `<span class="dot ${rlOk ? 'ok' : 'bad'}"></span>Deribit` : '') +
     (sn ? ` · last snapshot ${tm(sn.t)} UTC, ${sn.ok}/${sn.total} inputs` : '');
 }
 
