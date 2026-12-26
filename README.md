@@ -42,7 +42,7 @@ part alone, btc-window's formula and both venues' quotes at that moment (`proj`)
 15-minute windows in the backtest, said and came true: 65.0 % and 64.4 %, 75.1 and 74.5, 85.0 and 84.9, 97.0 and 96.8 (10 to
 7 minutes left). In every quarter and at every time left its error was lower than that of btc-window's formula. From 14 to 7
 minutes left it ties Kalshi's own price at the same minute (69.8 % of favored sides right for both, 260,204 calls); in the
-last 6 minutes the market has been better since July.
+last 6 minutes the market is better, mostly since July.
 
 ## Data
 
