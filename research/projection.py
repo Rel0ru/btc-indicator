@@ -31,6 +31,7 @@ ACT = (1, 5, 60)                                            # trading-activity l
 BLEND = {5: .05, 15: .23, 60: .27, 240: .18, 1440: .08}     # quick volatility blend used to scale returns
 LEAN = ('rsi', 'ema', 'streak', 'boll')                     # reversal readings (each with a weight per distance^2)
 PULL = (1, 2, 3.5, 6, 9)                                    # knots of the target pull, minutes left (0 at the last)
+PULL_PEAK = 1.25                                            # distance from the target, in expected moves, where the pull is strongest
 TRUST = ('lean, 6+ min left', 'lean, under 6 min', 'ETH/SOL lead', 'pull 1m', 'pull 2m', 'pull 3-4m', 'pull 5-7m', 'calibration')
 PRIOR = np.array([.6, .6, .6, 0, 0, 0, 0, 0.])              # prior trust: 60 % of the long-history lean, no pull
 PRIOR_SD = np.array([.35, .35, .4, .12, .12, .12, .10, .03])
@@ -238,6 +239,12 @@ def hats(tau, knots=KNOTS):
     return np.array([np.interp(l, k, np.eye(len(k))[i]) for i in range(len(k))])
 
 
+def pull_shape(z):
+    """The pull grows to 1 at PULL_PEAK expected moves from the 15-minute target and is gone beyond about three."""
+    x = z / PULL_PEAK
+    return x * np.exp((1 - x * x) / 2)
+
+
 class Model:
     def __init__(self, G, workers=4):
         """Fits range and lean on [G.a, G.b)."""
@@ -316,7 +323,7 @@ class Model:
             end = w + L
             k = end % 15 == 0                                # only windows that settle on a quarter-hour
             z15 = (G.lp[m] - G.lA[np.maximum(end - 15, 0)]) / s[m]
-            pull = np.where(k, -np.tanh(z15), 0.)
+            pull = np.where(k, -pull_shape(z15), 0.)
             for j in range(4):
                 B[:, 3 + j] = pull * np.interp(tau, PULL, np.eye(5)[j])
         return p0, l0, B
