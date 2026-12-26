@@ -1,0 +1,124 @@
+# Projection research
+
+How the in-window projection was built, what the tests showed, and how to repeat or extend them.
+
+The question: at any second inside a 5-minute, 15-minute or 1-hour window, what is the chance that it settles Up? Both venues
+settle on the average of the 60 BRTI values before the close against the same average before the open (a tie goes Up).
+
+## Data
+
+- Prices: Binance's public BTCUSDT 1-second archive, 2024-12-01 to 2026-12-25 (65.2 million seconds, no gaps), plus 1-minute
+  ETH, SOL and BTC perpetual data. BRTI history is not public that far back. Over 32,720 real Kalshi windows the same window
+  computed from this archive settles the same way 98.5 % of the time, and its volatility is within 3 % of BRTI's at 5-second
+  sampling and slower.
+- Real windows: every settled Kalshi KXBTC15M market with a target (2026-01-13 on, 32,732 windows), and Kalshi's best bid and
+  ask at each minute. In 32,637 of 32,640 neighbouring pairs a target equals the previous settlement.
+- True index: 1.32 million BRTI ticks from the collector's archive (2026-12-10 on), used to check the final minute and every
+  signal that could come from one exchange lagging another.
+
+Design choices were made on data before 2026-10-01. October to December was scored once with that design; the pull toward the
+target and the 60-day trust weights came out of that look, so for those two the live record is the independent test.
+
+## Time periods
+
+How far price can still move is what most of the chance rests on. Gain in fit over constant volatility from one lookback
+alone (log-likelihood, thousandths, on months the fit never saw):
+
+| Minutes left | 1 min | 5 min | 15 min | 30 min | 1 h | 4 h | 24 h | 7 d | Blend + time of day |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 125 | 187 | 194 | 188 | 178 | 145 | 91 | 44 | 218 |
+| 5 | 76 | 121 | 144 | 146 | 143 | 120 | 75 | 37 | 161 |
+| 15 | 67 | 101 | 125 | 128 | 130 | 112 | 73 | 36 | 143 |
+| 60 | 56 | 78 | 98 | 105 | 108 | 88 | 64 | 32 | 123 |
+
+The model blends 5 min, 15 min, 1 h, 4 h and 24 h with weights that shift toward the longer ones as more time is left. The
+time-of-day profile (New York clock, weekday/weekend, bursts after each quarter-hour) enters at full weight: its fitted
+coefficient is 0.97 to 1.01. Recent absolute moves (1, 2, 5, 15 min) and trade counts (1, 5, 60 min against 24 h) add
+another 2.5 to 6 thousandths. Implied volatility (DVOL), 3- and 7-day lookbacks and jump measures add under 1.
+
+For direction, readings with a memory of about 20 minutes to 5 hours carry the signal. At 24 hours and beyond the sign flips
+between periods.
+
+## Indicators
+
+241 readings (indicator x lookback) were screened at 1 to 60 minutes left, over three separate periods.
+
+| Family | Result |
+| --- | --- |
+| Reversal: RSI, Bollinger, VWAP distance, EMA distance, 15-minute results streak | In. Same sign and similar size in every period. After six or more Down results the next quarter-hour went Up 57.5 % of the time (n = 663), after six or more Up 42.4 % (n = 587). RSI 14 on 5-minute candles alone holds most of it; EMA 9/21 on 15-minute candles, the streak and Bollinger on 1-minute candles each add a little. |
+| ETH and SOL against BTC, last minute | In. Predicts both Binance and Coinbase; matters in the last few minutes. |
+| Trend following: EMA crosses, MACD, ADX | Out as trend signals: they predict with the opposite sign. |
+| Momentum over 24 h and longer | Out: helped until 2025-08, hurt after 2026-06. |
+| Futures gap, Coinbase premium, last-10-second flow | Out. The strongest signals on Binance prices, but the Coinbase premium has no power on Coinbase itself; on BRTI about half of a futures gap closes within 30 seconds, and the typical gap is under 1 bp. |
+| Order-book imbalance, taker flow | Out. Real but small, nothing left once reversal is in. |
+| Funding, open interest, long/short ratios, DVOL, weekday, hour, round numbers | Out: no reliable effect within an hour. |
+
+How each one factors in:
+
+- The lean shifts the log-odds. Each reading has a weight at the target and a second one that grows with the squared distance
+  from it (in expected moves), because price turns back more often near the target while moves that do continue are larger.
+  Weights vary with minutes left (`KNOTS` in `projection.py`).
+- The lean counts 30 % more from 4 pm to midnight New York time, 45 % more on weekends, and up to 45 % more just after volatility
+  jumps. All three helped in cross-validation and again in the check period.
+- Trust: with weights fixed from 2025 data the lean came true at 0.7 to 2.1 times its fitted size in 23 of the 24 months of
+  2025 and 2026, and at 0.2 (standard error 0.35) in December 2026. Its weight is therefore re-estimated every day from the
+  last 60 days of real windows, starting from a prior of 60 %.
+- Pull: in the last 2 to 7 minutes of real quarter-hours price now drifts back toward the 15-minute target. With 3 minutes
+  left, per standard deviation of distance and in hundredths of an expected move: +0.8 in the second half of 2025, -5.3 in
+  July to September 2026, -7.0 in October and November, -6.0 in December. Windows shifted off the clock stay between 0 and -4
+  with no trend, and 5-minute windows that end off the quarter-hour show no extra pull.
+  Kalshi's volume in these markets grew from 20,000 to 5.3 million contracts a window over the same months. Its weight is
+  part of the daily trust fit.
+
+## Results
+
+Walk-forward over 2026: each quarter predicted by a model fitted only on earlier data, trust updated daily, 15-minute windows
+on official Kalshi settlements. Log loss in thousandths, lower is better; t-statistics allow for shared days.
+
+| 15m windows | Minutes left | Against btc-window's formula | Direction inputs' part | Against Kalshi's price |
+| --- | --- | --- | --- | --- |
+| Jan-Mar | 15-11 / 10-7 / 6-4 / 3-2 / 1 | -5.3 / -6.5 / -8.9 / -9.8 / -1.8 | -3.1 / -1.3 / -1.0 / -0.5 / +0.1 | not collected |
+| Apr-Jun | same | -4.5 / -7.8 / -11.2 / -11.8 / -2.7 | -1.4 / -1.0 / -1.7 / -0.8 / +0.5 | not complete |
+| Jul-Sep | same | -2.4 / -6.6 / -9.3 / -6.4 / -3.1 | -0.4 / 0.0 / +0.7 / +0.7 / +0.9 | +1.8 / +1.1 / +6.9 / +15.0 / +23.5 |
+| Oct-Dec | same | -2.1 / -4.9 / -6.6 / -7.6 / -5.6 | -0.3 / -0.4 / -0.8 / -1.1 / -0.3 | +0.7 / +0.6 / +4.9 / +13.5 / +13.9 |
+
+- Calls come true at the rate they claim, at every horizon and time left (`public/backtest.json`). 15m windows with 10 to 7
+  minutes left: 65.0 % said, 64.3 % true; 75.1, 74.4; 85.0, 84.9; 92.5, 92.1; 97.0, 96.8. btc-window's formula at 75 % came
+  true 78 to 82 % of the time with 10 to 1 minutes left.
+- From 14 to 7 minutes left the error is within noise of Kalshi's own price at the same minute, without using that price. In
+  the last 6 minutes the market is better; part of that is the exchange proxy (on the 15 days with true BRTI ticks the gap
+  shrinks to 1.5 to 6). Mixing the two with weights learned on July to September did not beat the market alone in October to
+  December.
+- Direction inputs move the chance by about 1 point on average in October to December, and by more than 5 points in at most
+  1 % of calls. In April to June, when the lean was strongest, it was 2.5 points on average at the open of 15m and 1h windows.
+  Most of the improvement over btc-window's formula comes from the range part.
+- Boosted trees on about 30 inputs did no better than this weighted sum on 15m windows (-2.9 against -2.6 at the open, -0.9 and
+  -0.9 five minutes in, -1.2 and -1.2 ten minutes in) and about 1 better at 5m and 1h opens.
+
+Related published work: short-horizon reversal in crypto at 15 minutes, in signs rather than sizes
+([Kitron and Wengrowicz 2026](https://scispace.com/papers/short-horizon-mean-reversion-in-cryptocurrency-markets-a-rcwl343zsrdb)); bursts
+and predictability at quarter-hour marks ([Kim and Hansen 2026](https://scispace.com/papers/the-quarter-hour-effect-periodic-algorithmic-trading-and-8wt9na6b1jwy));
+time-of-day patterns ([Hansen et al. 2021](https://scispace.com/papers/periodicity-in-cryptocurrency-volatility-and-liquidity-41q71u68y0),
+[Aldhahi 2026](https://scispace.com/papers/bitcoin-on-wall-street-time-natural-experiments-on-the-hx1mlc0kgc9e)); volatility from several lookbacks
+at once ([Shen, Urquhart and Wang 2020](https://scispace.com/papers/forecasting-the-volatility-of-bitcoin-the-importance-of-4cl576v6pz)); hourly return
+models failing to beat a zero forecast ([Timotin et al. 2026](https://scispace.com/papers/a-leakage-aware-benchmark-of-hourly-bitcoin-return-tpv2fj04b1js)).
+
+## Running it
+
+```
+pip install -r research/requirements.txt
+python research/data.py <dir> prices              # about 2.5 GB, 10 minutes
+python research/data.py <dir> kalshi              # settled windows
+python research/data.py <dir> candles             # Kalshi's price each minute, about an hour, resumable
+python research/screen.py <dir> [name]            # does a new indicator add anything? (add it to CANDIDATES)
+python research/backtest.py <dir> fit 0           # quarters 0-3 can run side by side
+python research/backtest.py <dir> report public/backtest.json
+python research/export.py <dir>                   # refit on everything: src/projection-model.js and the check fixture
+```
+
+After `export.py`, `node scripts/check.mjs` confirms that the Worker's engine reproduces the new model. A new model version
+starts its own trust history from the 60 days shipped with it.
+
+The live activity inputs count OKX and Bybit trades instead of Binance's; `BRIDGE` in `export.py` maps one to the other
+(correlation 0.86 to 0.90 over 2026-12-12 to 25). On two replayed days the live path's calls were within about 1 point of the
+backtest's for the same windows.

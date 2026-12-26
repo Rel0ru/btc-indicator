@@ -1,8 +1,9 @@
 # btc-indicator
 
-Cloudflare Worker + one Durable Object (`Collector`) + R2 bucket `btc-indicator-raw` + a static page. It gives its
-own P(Up) for Kalshi/Polymarket US BTC up/down windows (5m, 15m, 1h) at each open, next to the market, with a
-calibration record. README.md documents data sources, the settlement rule, the model and the API.
+Cloudflare Worker + one Durable Object (`Collector`) + R2 bucket `btc-indicator-raw` + a static page. It gives a live
+in-window projection of Kalshi/Polymarket US BTC up/down windows (5m, 15m, 1h) from sets of indicators, next to the
+market, with a track record, plus the earlier models that call each window at its open. README.md documents data
+sources, the settlement rule, the projection, the models and the API; research/README.md the evidence behind them.
 
 ## Layout
 
@@ -17,7 +18,16 @@ calibration record. README.md documents data sources, the settlement rule, the m
   `flow`, `models`, `gates`, `log`.
 - `src/sources.js`: REST inputs per snapshot. `src/features.js`: feature definitions shared by live and backfill.
   `src/model.js`: logistic regression, walk-forward refits. `src/util.js`: slugs/tickers, settlement rule.
-- `public/index.html`: the whole page (inline CSS/JS).
+- `src/projection.js` (pure engine: state of the window + indicators -> chance), `src/projection-model.js` (weights,
+  generated), `src/projector.js` (runs it inside the Collector). `Projector` gets every BRTI tick from `addBrti` and
+  every OKX/Bybit trade; when the tick of a minute mark arrives it records the calls due (`CALLS`) in `proj`. Outcomes
+  come through `resolveOutcomes` → `onOutcome`, which also adds them to the totals in `proj_sum`. At minute 20 of each hour
+  it closes finished UTC days into `proj_day` and refits the trust weights. SQLite tables: `mins` (minute closes,
+  settlement averages and variance, rebuilt from `brti` when missing), `proj`, `proj_sum`, `proj_day`. All calls into it go through
+  `Collector.projection()`, which logs a fault (`log` kind `projection`) and lets collection continue.
+- `research/`: Python that built and tested the projection (`data.py`, `projection.py`, `backtest.py`, `export.py`) and
+  `screen.py`, a test bench for new indicators. `public/backtest.json` is the track record it writes for the page.
+- `public/index.html`: the whole page (inline CSS/JS). The at-the-open models sit in the `#old` fold-out and load when opened.
 - `relay/deribit-relay.mjs` + `relay/btc-indicator-relay.service`: Deribit relay running on the user's Oracle VM
   (US-Virginia, reached through its Remote Control session). It fetches `relayPlan(T)` from `src/sources.js` and posts
   to `/api/relay`, signed with `~/.config/btc-indicator-relay/ed25519.pem`; the Worker secret `RELAY_PUBKEY` holds the
@@ -28,12 +38,13 @@ calibration record. README.md documents data sources, the settlement rule, the m
 ## Rules of this repo
 
 - Use btc-window's public API (https://btc-window.reloru.workers.dev) for BRTI, window timing and Kalshi/Polymarket
-  BTC prices. Do not open a Kalshi connection here. Do not deploy to btc-window.
+  BTC prices. Do not open a Kalshi connection here. Do not deploy to btc-window. (`research/data.py` downloads settled
+  markets and past prices from Kalshi's public history endpoints, which btc-window's proxy does not carry; the Worker opens none.)
 - Live and backfill features must come from the same `computeFeatures()`. A feature belongs in `BACKFILLABLE`
   only if its history can be fetched with the same definition (bars closed by T, same venue and endpoint).
 - Predictions are written once (`INSERT OR IGNORE`) at issue time and never rewritten; the live record is built only
   from those rows. Replay rows have `origin = 'replay'` and are shown separately.
-- The headline is the market-anchored model (`mkt`): logit offset = the market price at issue, captured once in the
+- The projection opens the page. Among the at-the-open models the headline is the market-anchored one (`mkt`): logit offset = the market price at issue, captured once in the
   snapshot (`quoteAt`) and stored as quote offset 0. Never compare an unanchored model's probability with the market
   as if the difference were an edge; the page shows a gap only under the `headline().showGap` rule, which needs the
   edge confirmed on calls issued after the model first passed validation (`gates` table, `gateStatus`, never reset).
@@ -51,10 +62,22 @@ calibration record. README.md documents data sources, the settlement rule, the m
 - A new deploy reaches the DO when it restarts, usually within a few minutes. `git stash` fails in this SHA-256 repo;
   move uncommitted work with `git diff > file` / `git apply`.
 
+## Projection
+
+- `src/projection.js` and `research/projection.py` compute the same formulas. `scripts/check.mjs` compares them on
+  `scripts/projection-fixture.json`, which `research/export.py` writes together with the weights.
+- A change to an input or formula goes through both files, then `backtest.py`, then `export.py` (steps in
+  research/README.md; two years of data, about 2.5 GB, fit in a cloud session).
+- `MODEL.version` keys `proj_day`, so a refit starts from the 60 days shipped with it. `proj` rows keep the version that made
+  them; the live record in `proj_sum` runs across versions.
+- Training prices are Binance's 1-second archive, live prices are BRTI. A signal built from the gap between two exchanges looks
+  strong on the archive and is mostly absent on BRTI.
+
 ## Checks
 
 `node scripts/check.mjs` (syntax of every module and the page script, naming, settlement rule, feature and model
-tests). CI runs it on pull requests and before every deploy.
+tests, projection parity with the tested model, and the call recorder on an in-memory SQLite). CI runs it on pull requests
+and before every deploy.
 
 ## Deploy
 
@@ -62,7 +85,8 @@ tests). CI runs it on pull requests and before every deploy.
   5-minute block, then wrangler 4.172.1 `deploy`. Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
 - Every deploy restarts the DO (sockets reconnect, in-memory flow minute is marked not covered).
 - `ADMIN_TOKEN` is a Worker secret set with `wrangler secret put ADMIN_TOKEN`; rotate it the same way if lost.
-- Confirm: `curl -s https://btc-indicator.reloru.workers.dev/api/live` shows `lastSnap` advancing every 5 min.
+- Confirm: `curl -s https://btc-indicator.reloru.workers.dev/api/live` shows `lastSnap` advancing every 5 min, and
+  `/api/projection` returns `stale: false` with a chance for each window.
 
 ## Backfill
 

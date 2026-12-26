@@ -1,8 +1,9 @@
 # btc-indicator
 
-An indicator for the Kalshi and Polymarket US Bitcoin up/down windows (5, 15 and 60 minutes). At each window's
-open it gives its own probability that the window settles Up, built from data the market's quotes do not contain,
-and shows it next to the market's probability with a running calibration record.
+A live projection for the Kalshi and Polymarket US Bitcoin up/down windows (5, 15 and 60 minutes): the chance that the
+current window settles Up or Down, updated every second from sets of indicators, next to the market's price, with a record
+of how often calls at each confidence come true. The earlier models, which make one call at each window's open, are kept in
+a fold-out at the bottom of the page and described under *At-the-open models*.
 
 Live: https://btc-indicator.reloru.workers.dev
 
@@ -13,6 +14,34 @@ the average of the 60 seconds before the open, both rounded to cents (Kalshi `gr
 "a tie goes Up"). Kalshi's KXBTC15M strikes equal the previous market's `expiration_value`, so the Kalshi chain
 gives the BRTI average at every 15-minute mark; that yields exact 15m and 1h outcomes. A sample of 19 windows
 matched Polymarket's `priceToBeat`/`settlementPrice` to the cent where both existed.
+
+## Projection
+
+`src/projection.js` turns the state of the window and the indicators into a chance, in three layers. How each input, time
+period and weight was chosen, with the test results, is in [`research/README.md`](research/README.md).
+
+1. **Range.** One expected move until settlement, from volatility over 5 min, 15 min, 1 h, 4 h and 24 h, recent sudden moves
+   (1, 2, 5, 15 min), trading activity (1 min, 5 min, 1 h against 24 h) and the time of day. The distance to the target
+   divided by that move gives the chance, with a Student t distribution. In the final minute the part of the 60-second
+   average that is already locked in is counted exactly.
+2. **Lean.** RSI 14 on 5-minute candles, the EMA 9/21 gap on 15-minute candles, the run of 15-minute results, Bollinger
+   position on 1-minute candles, and the last minute of ETH and SOL against BTC shift the log-odds. Candles end at the current
+   second, so none is half formed. Weights depend on minutes left and on the distance from the target.
+3. **Trust.** How much of the lean counts, and how strongly price is pulled toward the 15-minute target near a quarter-hour,
+   is fitted every day on the last 60 days of windows (`proj_day`). The first 60 days ship with the model
+   (`src/projection-model.js`); live days replace them one by one.
+
+Every price input is BRTI from btc-window's stream; activity counts OKX and Bybit trades, ETH and SOL come from OKX.
+
+**Testing.** Two records sit side by side on the page. *Testing* is the walk-forward backtest over 2026 (`public/backtest.json`):
+32,624 real Kalshi 15-minute windows on official settlements, and 5-minute and 1-hour windows on the same rule computed from
+exchange prices, each called by a model fitted only on earlier data. *Live* is every call the collector has made: at each
+minute of 5m and 15m windows and 17 fixed minutes of 1h windows (`CALLS`), `src/projector.js` stores the chance, the range
+part alone, btc-window's formula and both venues' quotes at that moment (`proj`), and fills in the official result later.
+
+15-minute windows in the backtest, said and came true: 65.0 % and 64.3 %, 75.1 and 74.4, 85.0 and 84.9, 97.0 and 96.8 (10 to
+7 minutes left). In every quarter and at every time left its error was lower than that of btc-window's formula. From 14 to 7
+minutes left it was within noise of Kalshi's own price; in the last 6 minutes the market is better.
 
 ## Data
 
@@ -55,7 +84,7 @@ Market quotes for each window are recorded at the moment the indicator is issued
 open) and 10, 30, 60 and 120 s later. Outcomes come from Polymarket US `settlementPrice` vs `priceToBeat`, then
 Kalshi, then the archived BRTI ticks.
 
-## Model
+## At-the-open models
 
 `src/model.js`: L2-regularised logistic regression, one per horizon and kind, refit every hour on windows that have
 already settled (walk-forward; each prediction is stored once when issued and never rewritten), on at most the last
@@ -131,6 +160,11 @@ replay record separately from live calls.
 
 ## API
 
+- `GET /api/projection`: the current call per horizon (`p` chance of Up, `p0` from the range part alone, `lo`/`hi` the 80 %
+  range of the settlement, `parts` what each input adds in chance, target, quotes), indicator readings and trust weights.
+- `GET /api/projection/record`: live calls by horizon, minutes left and confidence (said, came true), and squared error next to
+  the market's and btc-window's formula at the same moments.
+- `GET /api/projection/windows?h=5m|15m|1h&n=30`: recent windows with every call made in them and the result.
 - `GET /api/live`: current window per horizon, predictions, quotes, stream status, last snapshot.
 - `GET /api/windows?h=5m|15m|1h&n=50`: recent windows with outcome, predictions and quotes.
 - `GET /api/record?origin=live|replay`: Brier score, log loss, hit rate and calibration bins per horizon and
@@ -144,8 +178,8 @@ replay record separately from live calls.
   $12.50. Together with btc-window's always-on object (same pattern) the account uses about 664,000 GB-s, which
   likely adds $12.50 a month.
 - R2: about 675 KB gzipped per open, about 5.8 GB a month; 10 GB-month is included, then $0.015/GB-month.
-- Requests, SQLite rows and storage stay within the included amounts at the current polling rates (page: `/api/live`
-  every 2 s while open).
+- Requests, SQLite rows and storage stay within the included amounts at the current polling rates (page: `/api/projection`
+  every second while visible). The projection's recorded calls add about 1 MB a day.
 
 ## Deploy
 

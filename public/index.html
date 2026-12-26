@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>BTC Window Indicator</title>
-<meta name="description" content="Own probability of Up for Kalshi and Polymarket BTC up/down windows, next to the market, with a calibration record.">
+<meta name="description" content="Live projection for Kalshi and Polymarket BTC up/down windows, next to the market, with a record of how often its calls come true.">
 <style>
-:root{--bg:#f6f7f9;--card:#fff;--ink:#14171c;--mute:#5d6673;--line:#e2e5ea;--up:#0f8a4b;--down:#c2352b;--acc:#2f5bd3;--warn:#a86400;--chip:#eef1f6}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1116;--card:#161a21;--ink:#e7eaf0;--mute:#97a0ad;--line:#262c36;--up:#3cc47e;--down:#ef6b5f;--acc:#7a9cff;--warn:#e0a640;--chip:#1e242d}}
-:root[data-theme="dark"]{--bg:#0e1116;--card:#161a21;--ink:#e7eaf0;--mute:#97a0ad;--line:#262c36;--up:#3cc47e;--down:#ef6b5f;--acc:#7a9cff;--warn:#e0a640;--chip:#1e242d}
+:root{--bg:#f6f7f9;--card:#fff;--ink:#14171c;--mute:#5d6673;--line:#e2e5ea;--up:#008575;--down:#c8371f;--acc:#2f5bd3;--warn:#a86400;--chip:#eef1f6}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1116;--card:#161a21;--ink:#e7eaf0;--mute:#97a0ad;--line:#262c36;--up:#22a996;--down:#f0643f;--acc:#7a9cff;--warn:#e0a640;--chip:#1e242d}}
+:root[data-theme="dark"]{--bg:#0e1116;--card:#161a21;--ink:#e7eaf0;--mute:#97a0ad;--line:#262c36;--up:#22a996;--down:#f0643f;--acc:#7a9cff;--warn:#e0a640;--chip:#1e242d}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:max(12px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
 h1{font-size:18px;margin:0}
@@ -44,8 +44,62 @@ th{color:var(--mute);font-weight:500}
 .recgrid{display:grid;grid-template-columns:1fr;gap:12px}
 @media(min-width:900px){.recgrid{grid-template-columns:repeat(3,1fr)}}
 svg text{fill:var(--mute);font-size:10px}
-.note{color:var(--mute);font-size:12px;max-width:900px}
+.note{color:var(--mute);font-size:13px;max-width:900px}
 .pill{display:inline-block;padding:1px 7px;border-radius:9px;background:var(--chip);font-size:11px;color:var(--mute)}
+
+/* projection */
+.pick{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.pick button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px 6px;min-height:52px;cursor:pointer;text-align:center}
+.pick button[aria-pressed="true"]{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
+.pick .w{display:block;font-size:12px;color:var(--mute)}
+.pick .v{font-size:16px;font-weight:650;white-space:nowrap}
+@media(max-width:360px){.pick .v{font-size:14px}}
+.arr{font-size:.72em;vertical-align:.1em;margin-right:.18em}
+.arr.up{color:var(--up)}.arr.down{color:var(--down)}
+.pcards{display:grid;gap:12px;margin-top:12px}
+.pcard{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;display:none}
+.pcard.on{display:block}
+.pcard .when{display:flex;justify-content:space-between;gap:8px;font-variant-numeric:tabular-nums}
+.pcard .when b{font-weight:600}
+.hero{font-size:clamp(40px,13vw,52px);white-space:nowrap;line-height:1.05;font-weight:700;letter-spacing:-.02em;margin:14px 0 2px}
+.cap{color:var(--mute)}
+.mk{margin-top:10px;font-size:15px}
+.rng{display:block;width:100%;height:auto;margin:14px 0 4px;overflow:visible}
+.rng text{font-size:11px;fill:var(--mute)}
+.rng .t{fill:var(--ink)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-variant-numeric:tabular-nums}
+.kv span:nth-child(odd){color:var(--mute)}
+.kv span:nth-child(even){text-align:right}
+@media(max-width:360px){.kv{font-size:12.5px}.pcard,.sec{padding:12px}}
+.why{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
+.why h3,.sec h3{font-size:13px;margin:0 0 6px;font-weight:600}
+.wr{display:grid;grid-template-columns:1fr 74px 58px;gap:8px;align-items:center;padding:3px 0;font-variant-numeric:tabular-nums}
+.wr .n{text-align:right;white-space:nowrap}
+.wr.first{grid-template-columns:1fr auto}
+.wr .b{height:6px;position:relative;background:var(--chip);border-radius:3px}
+.wr .b::after{content:"";position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--mute);opacity:.5}
+.wr .b i{position:absolute;top:0;bottom:0;border-radius:3px}
+.like{margin-top:12px;background:var(--chip);border-radius:10px;padding:10px 12px}
+.two{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+.sec{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+.sec table{font-size:13px}
+.sec th,.sec td{white-space:normal;vertical-align:top}
+.sec td:first-child,.sec th:first-child{padding-left:0}.sec td:last-child,.sec th:last-child{padding-right:0}
+#past td,#ptable td{white-space:nowrap}
+.half{display:grid;gap:0 12px;grid-template-columns:minmax(0,1fr)}
+.txt td,.txt th{text-align:left}
+.seg{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
+.seg button{font:inherit;font-size:13px;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:9px;padding:7px 10px;min-height:36px;cursor:pointer}
+.seg button[aria-pressed="true"]{background:var(--chip);border-color:var(--mute)}
+button:focus-visible,summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+details.old{margin-top:28px;border-top:1px solid var(--line);padding-top:12px}
+details.old>summary{cursor:pointer;font-size:15px;font-weight:600;min-height:32px}
+@media(min-width:900px){
+  .pcards{grid-template-columns:repeat(3,minmax(0,1fr))}.pcard{display:block}.pcard.on{border-color:var(--acc)}
+  .hero{font-size:46px}
+  .two,.half{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+}
+@media(prefers-reduced-motion:no-preference){.wr .b i{transition:width .3s,left .3s}}
 </style>
 </head>
 <body>
@@ -53,6 +107,58 @@ svg text{fill:var(--mute);font-size:10px}
   <h1>BTC Window Indicator</h1>
   <div class="status" id="status">connecting…</div>
 </div>
+<div class="pick" id="pick" role="group" aria-label="Window length"></div>
+<div class="pcards" id="pcards"></div>
+
+<div class="half"><div>
+<h2>Does it come true?</h2>
+<div class="sec">
+  <div class="seg" id="leftseg" role="group" aria-label="Minutes left"></div>
+  <table id="ptable"></table>
+  <p class="note" id="pnote"></p>
+</div>
+</div><div>
+<h2>Past windows</h2>
+<div class="sec"><table id="past"></table></div>
+</div></div>
+
+<h2>What goes into it</h2>
+<div class="two">
+  <div class="sec">
+    <h3>How far price can still move</h3>
+    <table class="txt"><tr><th>Input</th><th>Looks back</th></tr>
+      <tr><td>Volatility</td><td>5 min, 15 min, 1 h, 4 h and 24 h together. More time left puts more weight on the longer ones.</td></tr>
+      <tr><td>Sudden moves</td><td>1, 2, 5 and 15 min. A fast move means bigger moves ahead.</td></tr>
+      <tr><td>Trading activity</td><td>1 min, 5 min and 1 h against the 24-hour norm (OKX and Bybit).</td></tr>
+      <tr><td>Time of day</td><td>New York clock and weekends; the first minutes after each quarter-hour run hot.</td></tr>
+    </table>
+    <p class="note">With the target, the price now and the time left, this gives most of the chance. <span id="mv"></span></p>
+  </div>
+  <div class="sec">
+    <h3>Which way it leans</h3>
+    <table class="txt" id="leans"></table>
+    <p class="note" id="trust"></p>
+  </div>
+  <div class="sec">
+    <h3>Tested and left out</h3>
+    <table class="txt">
+      <tr><td>Trend following (EMA crosses, MACD, ADX)</td><td>Over the next 5 to 60 minutes price turned back more often than it followed the trend, so these work better read in reverse, which the inputs above already do.</td></tr>
+      <tr><td>Momentum over 24 h or longer</td><td>Helped in one period, hurt in the next.</td></tr>
+      <tr><td>Coinbase premium, futures gap</td><td>Predicted only one exchange catching up with the others, not the settlement index.</td></tr>
+      <tr><td>Order-book imbalance, taker buying and selling</td><td>Real but small; nothing left once the inputs above are in.</td></tr>
+      <tr><td>Funding, open interest, long/short ratios, implied volatility, day of week, round numbers</td><td>No reliable effect within an hour.</td></tr>
+    </table>
+  </div>
+  <div class="sec">
+    <h3>How it was tested</h3>
+    <p class="note">241 readings (indicators at different lookbacks) were screened on 25 months of second-by-second prices. A model fitted only on earlier data then called every window of 2026: 32,600 real Kalshi 15-minute windows with their official results, plus 5-minute and 1-hour windows on the same settlement rule. From 14 to 7 minutes left its error is about the same as Kalshi's own price at the same minute; in the last 6 minutes the market is better.</p>
+    <p class="note">The lean toward reversal was strong until mid-2026 and is weaker now, and since July price is pulled back toward the 15-minute target near the close. Both weights are reset every day from the last 60 days of windows.</p>
+    <p class="note">Settlement is the average of the 60 index values before the close, against the same average before the open. A tie goes Up.</p>
+  </div>
+</div>
+
+<details class="old" id="old"><summary>At-the-open models (earlier work)</summary>
+<p class="note" id="snap"></p>
 <div class="cards" id="cards"></div>
 
 <h2>Record: does it come true at the rate it claims?</h2>
@@ -74,6 +180,7 @@ svg text{fill:var(--mute);font-size:10px}
 <p>Outcomes come from the Kalshi and Polymarket US settlements (60-second BRTI average before close ≥ the one before open).</p>
 <p>"Market" is the Polymarket US mid (Kalshi for 15m when Polymarket is missing) at the moment the indicator is issued, a few seconds after the open. Brier score: lower is better; always saying 50% scores 0.25. Replay rows are walk-forward predictions on backfilled windows, not live calls.</p>
 </div>
+</details>
 
 <script>
 const $ = s => document.querySelector(s);
@@ -163,8 +270,8 @@ function renderLive() {
   const sn = L.lastSnap;
   const rl = L.relay, rlOk = rl && rl.lastAt && Date.now() - rl.lastAt < 420000;
   $('#status').innerHTML = Object.entries(names).map(([k, n]) => `<span class="dot ${st[k] && st[k].up ? 'ok' : 'bad'}"></span>${n}`).join('') +
-    (rl ? `<span class="dot ${rlOk ? 'ok' : 'bad'}"></span>Deribit` : '') +
-    (sn ? ` · last snapshot ${tm(sn.t)} UTC, ${sn.ok}/${sn.total} inputs` : '');
+    (rl ? `<span class="dot ${rlOk ? 'ok' : 'bad'}"></span>Deribit` : '');
+  $('#snap').textContent = sn ? `Last snapshot ${tm(sn.t)} UTC, ${sn.ok} of ${sn.total} inputs.` : '';
 }
 
 async function pollLive() {
@@ -235,10 +342,122 @@ async function loadRecord() {
   }).join('');
 }
 
-pollLive(); setInterval(pollLive, 2000);
-setInterval(renderLive, 1000);
-loadWindows(); setInterval(loadWindows, 30000);
-loadRecord(); setInterval(loadRecord, 60000);
+// ---------------- projection ----------------
+const PJ = { h: '15m', left: null, cur: null, skew: 0, tested: null, live: null, err: 0 };
+try { const v = localStorage.getItem('bi.h'); if (HS.includes(v)) PJ.h = v; } catch (e) {}
+const NAME = { '5m': '5 min', '15m': '15 min', '1h': '1 hour' };
+const BUCKETS = { '5m': [[5, 4], [3, 2], [1, 1]], '15m': [[15, 11], [10, 7], [6, 4], [3, 2], [1, 1]], '1h': [[60, 40], [35, 20], [15, 6], [5, 1]] };
+const SHOW = { '5m': [4, 2], '15m': [10, 5], '1h': [40, 15] };       // minutes left shown in the past-windows table
+const arrow = up => `<span class="arr ${up ? 'up' : 'down'}" aria-hidden="true">${up ? '▲' : '▼'}</span>`;
+const side = p => ({ up: p >= 0.5, x: Math.max(p, 1 - p), word: p >= 0.5 ? 'Up' : 'Down' });
+const whole = x => x >= 0.995 ? '99%+' : Math.round(x * 100) + '%';
+const call = p => { const s = side(p); return `${arrow(s.up)}${s.word} ${whole(s.x)}`; };
+const clockT = s => new Date(s * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const cash = v => '$' + Math.round(v).toLocaleString('en-US');
+const signed = v => (v >= 0 ? '+' : '\u2212') + '$' + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const rangeText = (a, b) => b >= 0.99999 ? `over ${Math.round(a * 100)}%` : `${Math.round(a * 100)}\u2013${Math.round(b * 100)}%`;
+const bucketOf = (h, left) => { const m = Math.max(1, Math.round(left / 60)), B = BUCKETS[h]; return B.find(([hi, lo]) => m <= hi && m >= lo) || (m > B[0][1] ? B[0] : B.reduce((a, b) => Math.min(Math.abs(b[0] - m), Math.abs(b[1] - m)) < Math.min(Math.abs(a[0] - m), Math.abs(a[1] - m)) ? b : a)); };
+const rowOf = (src, h, b, x) => ((src && src.rows) || []).find(r => r[0] === h && r[1] === b[0] && r[2] === b[1] && x >= r[3] && (x < r[4] || r[4] >= 1));
+
+// price axis: where the close is likely to land (80 %), the target and the price now
+function rangeChart(w, px) {
+  const W = 320, y = 34, lo = Math.min(w.lo, w.strike, px), hi = Math.max(w.hi, w.strike, px), pad = (hi - lo) * 0.06 || 1, X = v => 8 + (v - lo + pad) / (hi - lo + 2 * pad) * (W - 16);
+  const anchor = x => x < 62 ? 'start' : x > W - 62 ? 'end' : 'middle', tx = X(w.strike), nx = X(px), a = X(w.lo), b = X(w.hi);
+  return `<svg class="rng" viewBox="0 0 ${W} 64" role="img" aria-label="Likely close between ${cash(w.lo)} and ${cash(w.hi)}, target ${cash(w.strike)}, price now ${cash(px)}">
+    <line x1="4" x2="${W - 4}" y1="${y}" y2="${y}" stroke="var(--line)"/>
+    <rect x="${a.toFixed(1)}" y="${y - 5}" width="${Math.max(b - a, 3).toFixed(1)}" height="10" rx="5" fill="var(--acc)" fill-opacity=".32"><title>Likely close (80%): ${cash(w.lo)} to ${cash(w.hi)}</title></rect>
+    <line x1="${tx.toFixed(1)}" x2="${tx.toFixed(1)}" y1="16" y2="${y + 10}" stroke="var(--mute)" stroke-width="1.5" stroke-dasharray="5 3"/>
+    <text class="t" x="${tx.toFixed(1)}" y="11" text-anchor="${anchor(tx)}">Target ${cash(w.strike)}</text>
+    <circle cx="${nx.toFixed(1)}" cy="${y}" r="5.5" fill="var(--acc)" stroke="var(--card)" stroke-width="2"><title>Now ${cash(px)}</title></circle>
+    <text class="t" x="${nx.toFixed(1)}" y="${y + 24}" text-anchor="${anchor(nx)}">Now ${cash(px)}</text></svg>`;
+}
+
+function leanLabel(k, R) {
+  const run = R.streak || 0;
+  return { rsi: `RSI ${R.rsi == null ? '\u2013' : Math.round(R.rsi)}, 5-min candles`, ema: 'EMA 9/21 gap, 15-min candles', streak: !run ? 'Results streak' : Math.abs(run) === 1 ? `Last 15-min result ${run > 0 ? 'Up' : 'Down'}` : `${Math.abs(run)}${Math.abs(run) === 6 ? ' or more' : ''} ${run > 0 ? 'Up' : 'Down'} results in a row`,
+    boll: `Bollinger ${R.boll == null ? '' : R.boll > 1 ? 'above the band' : R.boll < -1 ? 'below the band' : R.boll >= 0 ? 'upper half' : 'lower half'}, 1-min candles`, alt: 'ETH and SOL against BTC, last minute', pull: 'Pull toward the 15-min target' }[k];
+}
+function why(w, R) {
+  const P = Object.entries(w.parts).filter(([k]) => k !== 'calibration').map(([k, v]) => [k, v * 100]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+  const seen = P.filter(([, v]) => Math.abs(v) >= 0.1), mx = Math.max(3, ...seen.map(([, v]) => Math.abs(v))), b = side(w.p0);
+  return `<h3>What moves it</h3><div class="wr first"><span>Distance and time left</span><span class="n">${b.word} ${whole(b.x)}</span></div>` + (seen.length ? seen.map(([k, v]) => {
+    const u = v > 0, wd = Math.min(Math.abs(v) / mx, 1) * 50;
+    return `<div class="wr"><span>${leanLabel(k, R)}</span><span class="b"><i style="left:${u ? 50 : 50 - wd}%;width:${wd}%;background:var(--${u ? 'up' : 'down'})"></i></span><span class="n" aria-label="${Math.abs(v).toFixed(1)} points toward ${u ? 'Up' : 'Down'}">${arrow(u)}${Math.abs(v).toFixed(1)}</span></div>`;
+  }).join('') + '<div class="cap small" style="margin-top:4px">Points of chance toward Up or Down</div>' : '<div class="cap small">No indicator moves it by more than 0.1 point right now.</div>');
+}
+function like(h, w) {
+  const s = side(w.p), b = bucketOf(h, w.left), t = rowOf(PJ.tested, h, b, s.x), l = rowOf(PJ.live, h, b, s.x), when = b[0] === b[1] ? 'in the last minute' : `with ${b[0]} to ${b[1]} minutes left`;
+  if (!t) return '';
+  return `<div class="like">Calls of ${rangeText(t[3], t[4])} ${when} came true <b>${(t[7] * 100).toFixed(t[7] > 0.99 ? 1 : 0)}%</b> of the time in testing (${t[5].toLocaleString('en-US')} calls)${l && l[5] >= 50 ? ` and <b>${(l[7] * 100).toFixed(0)}%</b> live (${l[5].toLocaleString('en-US')})` : ''}.</div>`;
+}
+function market(w) {
+  const m = q => q && q[0] != null && q[1] != null && q[1] - q[0] <= 0.10 ? (q[0] + q[1]) / 2 : null, k = m(w.k), p = m(w.pm), up = side(k ?? p ?? 0.5).up, f = v => whole(up ? v : 1 - v);
+  if (k == null && p == null) return '<span class="cap">Market: no clean price right now</span>';
+  return `<span class="cap">Market:</span> ${arrow(up)}${up ? 'Up' : 'Down'} ${[k != null ? `${f(k)} <span class="cap">Kalshi</span>` : '', p != null ? `${f(p)} <span class="cap">Polymarket</span>` : ''].filter(Boolean).join(' \u00b7 ')}`;
+}
+function pcard(h) {
+  const C = PJ.cur, w = C && C.windows && C.windows[h], left = w ? Math.max(0, w.end - (Date.now() + PJ.skew) / 1000) : 0;
+  if (!w) return `<div class="when"><b>${NAME[h]}</b></div><p class="cap">${C ? 'The index feed is reconnecting. The projection returns with the next price.' : 'Connecting\u2026'}</p>`;
+  const top = `<div class="when"><b>${clockT(w.start)}\u2013${clockT(w.end)}</b><span>${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, '0')} left</span></div>`;
+  if (w.p == null) return top + `<p class="cap">${w.strike ? 'Waiting for the next window.' : 'Waiting for the target of this window.'}</p>`;
+  const s = side(w.p), d = C.px - w.strike;
+  return top + `<div class="hero">${arrow(s.up)}${s.word} ${whole(s.x)}</div><div class="cap">chance it settles ${s.word}</div>
+    <div class="mk">${market(w)}</div>${rangeChart(w, C.px)}
+    <div class="kv"><span>Target</span><span>${usd(w.strike)}</span><span>Now</span><span>${usd(C.px)} (${signed(d)})</span><span>Likely close (80%)</span><span>${cash(w.lo)}\u2013${cash(w.hi)}</span>${w.locked ? `<span>Average locked in</span><span>${w.locked} of 60 s, heading for ${usd(w.mid)}</span>` : ''}</div>
+    <div class="why">${why(w, C.readings)}</div>${like(h, w)}`;
+}
+function renderPick() {                       // updated in place, so focus survives the refresh
+  if (!$('#pick').children.length) $('#pick').innerHTML = HS.map(h => `<button data-h="${h}"><span class="w">${NAME[h]}</span><span class="v"></span></button>`).join('');
+  for (const b of $('#pick').children) { const w = PJ.cur && PJ.cur.windows && PJ.cur.windows[b.dataset.h]; b.setAttribute('aria-pressed', b.dataset.h === PJ.h); b.lastElementChild.innerHTML = w && w.p != null ? call(w.p) : '\u2013'; }
+}
+function renderCards() {
+  for (const h of HS) { let el = document.getElementById('pc-' + h); if (!el) { el = document.createElement('div'); el.id = 'pc-' + h; $('#pcards').appendChild(el); } el.className = 'pcard' + (h === PJ.h ? ' on' : ''); el.innerHTML = pcard(h); }
+}
+function renderLeans() {
+  const C = PJ.cur; if (!C || !C.readings) return; const R = C.readings, t = C.trust || [], pc = x => Math.round(x * 100) + '%';
+  $('#leans').innerHTML = '<tr><th>Input</th><th>Looks back</th><th>Now</th></tr>' + [
+    ['RSI (14)', '5-min candles, about 70 min', R.rsi == null ? '\u2013' : `${Math.round(R.rsi)}`], ['EMA 9/21 gap', '15-min candles, about 5 h', R.ema == null ? '\u2013' : R.ema >= 0 ? 'stretched up' : 'stretched down'],
+    ['Results streak', 'last six quarter-hours', R.streak ? `${Math.abs(R.streak)} ${R.streak > 0 ? 'Up' : 'Down'}` : '\u2013'], ['Bollinger (20)', '1-min candles, 20 min', R.boll == null ? '\u2013' : R.boll > 1 ? 'above band' : R.boll < -1 ? 'below band' : R.boll >= 0 ? 'upper half' : 'lower half'],
+    ['ETH and SOL against BTC', 'last minute', R.alt == null ? '\u2013' : Math.abs(R.alt) < 0.3 ? 'level' : R.alt > 0 ? 'ahead' : 'behind'], ['Pull toward the target', 'last 8 min of each quarter-hour', C.windows && C.windows['15m'] && C.windows['15m'].left <= 540 ? 'on' : 'off']].map(r => `<tr>${r.map(x => `<td>${x}</td>`).join('')}</tr>`).join('');
+  $('#trust').textContent = `The first four lean against a stretched price: after a run up it leans Down, after a run down it leans Up. Near the target they count most; far from it the lean fades or flips. Right now they count at ${pc(t[0])} of their long-run weight (${pc(t[1])} in the last 5 minutes)${R.strength > 1.05 ? `, times ${R.strength.toFixed(1)} because ${[R.evening ? 'it is after 4 pm in New York' : '', R.weekend ? 'it is the weekend' : '', !R.evening && !R.weekend ? 'volatility just rose' : ''].filter(Boolean).join(' and ')}` : ''}.`;
+  $('#mv').textContent = C.move15 ? `One expected 15-minute move right now: ${cash(C.move15)}.` : '';
+}
+function renderRecord() {
+  const h = PJ.h, B = BUCKETS[h], w = PJ.cur && PJ.cur.windows && PJ.cur.windows[h], b = B.find(x => x[0] === PJ.left) || (w ? bucketOf(h, w.left) : B[0]);
+  const f = document.activeElement && document.activeElement.dataset.l;
+  $('#leftseg').innerHTML = B.map(x => `<button data-l="${x[0]}" aria-pressed="${x === b}">${x[0] === x[1] ? 'Last minute' : `${x[0]}\u2013${x[1]} min left`}</button>`).join(''); if (f) { const e = $(`#leftseg [data-l="${f}"]`); if (e) e.focus(); }
+  const of = src => ((src && src.rows) || []).filter(r => r[0] === h && r[1] === b[0]), T = of(PJ.tested), L = of(PJ.live), cell = r => r ? `${(r[7] * 100).toFixed(r[5] < 100 ? 0 : 1)}% <span class="cap small">of ${r[5].toLocaleString('en-US')}</span>` : '<span class="cap">\u2013</span>';
+  const lows = [...new Set([...T, ...L].map(r => r[3]))].sort((x, y) => x - y);
+  $('#ptable').innerHTML = `<tr><th>When it said</th><th>Came true in testing</th><th>Live so far</th></tr>` + lows.map(lo => { const t = T.find(r => r[3] === lo), l = L.find(r => r[3] === lo); return `<tr><td>${rangeText(lo, (t || l)[4])}</td><td>${cell(t)}</td><td>${cell(l)}</td></tr>`; }).join('');
+  const acc = R => { const n = R.reduce((s, r) => s + r[5], 0); return n ? R.reduce((s, r) => s + r[5] * r[7], 0) / n : null; }, s = ((PJ.live && PJ.live.score) || []).find(x => x.h === h && x.hi === b[0]);
+  $('#pnote').innerHTML = `${NAME[h]} windows. In testing the side it favored won ${acc(T) == null ? '\u2013' : (acc(T) * 100).toFixed(1) + '%'} at this point in the window${PJ.tested ? ` (${PJ.tested.from} to ${PJ.tested.to}, every call made with earlier data only)` : ''}. ` + (s ? `Live, the favored side won ${(s.side * 100).toFixed(1)}% of ${s.n.toLocaleString('en-US')} calls${s.mn >= 50 && s.mside != null ? `; the market's favorite won ${(s.mside * 100).toFixed(1)}% at the same moments` : ''}.${s.n >= 50 ? ` Average squared error (lower is better): projection ${s.b.toFixed(4)}, btc-window's formula ${s.bc.toFixed(4)}${s.mn >= 50 ? `; where the market had a price, projection ${s.mb1.toFixed(4)}, market ${s.mb.toFixed(4)}` : ''}.` : ''}` : 'Live calls are recorded at fixed minutes of every window and appear here once windows settle.');
+}
+async function renderPast() {
+  const h = PJ.h, [a, b] = SHOW[h]; let W = []; try { W = await (await fetch(`/api/projection/windows?h=${h}&n=12`, { cache: 'no-store' })).json(); } catch (e) { return; } if (h !== PJ.h) return;
+  const cell = (w, m) => { const c = w.calls.find(x => x[0] === m); if (!c) return '<span class="cap">\u2013</span>'; const s = side(c[1]); return `<span class="arr ${s.up ? 'up' : 'down'}" role="img" aria-label="${s.word}">${s.up ? '▲' : '▼'}</span>${whole(s.x)}${w.up == null ? '' : (c[1] >= 0.5) === (w.up === 1) ? ' <span title="came true">\u2713</span>' : ' <span class="cap" title="did not come true">\u2717</span>'}`; };
+  $('#past').innerHTML = `<tr><th>Closed</th><th>Result</th><th>${a} min left</th><th>${b} min left</th></tr>` + (W.length ? W.map(w => `<tr><td>${clockT(w.start + { '5m': 300, '15m': 900, '1h': 3600 }[h])}</td><td>${w.up == null ? '<span class="cap">open</span>' : arrow(w.up === 1) + (w.up ? 'Up' : 'Down')}</td><td>${cell(w, a)}</td><td>${cell(w, b)}</td></tr>`).join('') : '<tr><td colspan="4" class="cap">The first windows appear here once they are recorded.</td></tr>');
+}
+function choose(h) { PJ.h = h; PJ.left = null; try { localStorage.setItem('bi.h', h); } catch (e) {} renderPick(); renderCards(); renderRecord(); renderPast(); }
+$('#pick').addEventListener('click', e => { const b = e.target.closest('button'); if (b) choose(b.dataset.h); });
+$('#leftseg').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { PJ.left = +b.dataset.l; renderRecord(); } });
+let pjBusy = false;
+async function pollProjection() {
+  if (pjBusy || document.visibilityState === 'hidden') return; pjBusy = true;
+  try { const r = await fetch('/api/projection', { cache: 'no-store', signal: AbortSignal.timeout(6000) }), j = await r.json(); if (j.windows) { PJ.cur = j; PJ.skew = j.now - Date.now(); PJ.err = 0; } } catch (e) { PJ.err++; }
+  pjBusy = false; if (PJ.err > 4) PJ.cur = { windows: {} };
+  renderPick(); renderCards(); renderLeans();
+}
+async function loadLive() { try { PJ.live = await (await fetch('/api/projection/record', { cache: 'no-store' })).json(); } catch (e) {} renderRecord(); }
+(async () => { try { PJ.tested = await (await fetch('/backtest.json')).json(); } catch (e) {} renderRecord(); })();
+renderPick(); renderCards(); pollProjection(); setInterval(pollProjection, 1000); loadLive(); setInterval(loadLive, 60000); renderPast(); setInterval(renderPast, 30000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { pjBusy = false; pollProjection(); } });
+
+// older sections: full refresh only while they are open
+const old = $('#old'); let oldOn = false;
+function startOld() { if (oldOn) return; oldOn = true; loadWindows(); setInterval(() => old.open && loadWindows(), 30000); loadRecord(); setInterval(() => old.open && loadRecord(), 60000); }
+old.addEventListener('toggle', () => { if (old.open) { startOld(); pollLive(); } });
+pollLive(); setInterval(() => { if (document.visibilityState !== 'hidden' && (old.open || Date.now() % 10000 < 2000)) pollLive(); }, 2000);
+setInterval(() => old.open && renderLive(), 1000);
 </script>
 </body>
 </html>
