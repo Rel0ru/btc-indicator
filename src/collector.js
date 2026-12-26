@@ -2,10 +2,12 @@
 // - Streams: btc-window /api/ws (BRTI ticks, Polymarket and Kalshi quotes), OKX/Bybit/Coinbase trades and liquidations.
 // - At every 5-minute open T: fetches ~50 REST inputs, archives them raw to R2, computes features, issues predictions.
 // - Records market quotes at fixed offsets after T and resolves each window's outcome from official settlements.
+// - Runs the in-window projection (projector.js), which gets every tick and trade from the streams here.
 import { H, HORIZONS, BTCW, pmSlug, kTicker, round2, mean, upOf, marketMid } from './util.js';
 import { sourcePlan, relayPlan, fetchAll } from './sources.js';
 import { computeFeatures, bars } from './features.js';
 import { predictAll, fitData, newData, addRow, candidateNames, MODEL_KINDS, MAX_DAYS, gateStatus } from './model.js';
+import { Projector } from './projector.js';
 
 const QUOTE_OFFS = [10, 30, 60, 120];
 const RELAY_KEYS = Object.keys(relayPlan(0));
@@ -46,6 +48,14 @@ export class Collector {
     this.boot = Date.now();
     this.models = {};
     for (const r of this.sql.exec('SELECT h, kind, spec FROM models').toArray()) { try { (this.models[r.h] ||= {})[r.kind] = JSON.parse(r.spec); } catch (e) {} }
+    try { this.projector = new Projector(this); } catch (e) { this.projector = null; this.log('projection', e && e.stack || e); }
+    this.projection('boot', p => p.boot(this.boot / 1000));
+  }
+
+  // calls into the projector go through here: a fault in it is logged (at most once a minute) and collection carries on
+  projection(what, f) {
+    if (!this.projector) return null;
+    try { return f(this.projector); } catch (e) { if (!this.projErrAt || Date.now() - this.projErrAt > 60000) { this.projErrAt = Date.now(); this.log('projection', `${what}: ${e && e.stack || e}`); } return null; }
   }
 
   log(kind, msg) { try { this.sql.exec('INSERT INTO log (at, kind, msg) VALUES (?, ?, ?)', Date.now(), kind, String(msg).slice(0, 2000)); } catch (e) {} }
@@ -59,6 +69,9 @@ export class Collector {
       if (p === '/api/relay' && req.method === 'POST') return await this.acceptRelay(req);
       if (p === '/api/models') return json(Object.fromEntries(Object.entries(this.models).map(([h, ks]) => [h, Object.fromEntries(Object.entries(ks).map(([k, m]) => [k, { n: m.n, fittedAt: m.fittedAt, lambda: m.lambda, noEdge: !!m.noEdge, cvEdge: m.cvEdge, cvEdgeSE: m.cvEdgeSE, coef: m.names.map((nm, j) => [nm, Math.round(m.beta[j + 1] * 1e4) / 1e4]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])) }]))])));
       if (p === '/api/live') return json(this.live());
+      if (p === '/api/projection') return json(this.projection('current', x => x.current()) || { error: 'projection unavailable' });
+      if (p === '/api/projection/record') return json(this.projection('record', x => x.record()) || { error: 'record unavailable' });
+      if (p === '/api/projection/windows') return json(this.projection('recent', x => x.recent(H[url.searchParams.get('h')] ? url.searchParams.get('h') : '15m', Math.min(Math.max(+url.searchParams.get('n') || 30, 1), 500))) || []);
       if (p === '/api/windows') return json(this.windowsList(url.searchParams.get('h') || '15m', Math.min(+url.searchParams.get('n') || 50, 2000), url.searchParams.get('origin')));
       if (p === '/api/record') return json(this.record(url.searchParams.get('origin') || 'live'));
       if (p.startsWith('/api/admin/')) {
@@ -154,7 +167,7 @@ export class Collector {
     const M = Math.floor(now / 60000);
     if (!this.done.has('min:' + M)) {
       this.done.add('min:' + M);
-      this.flushFlow(now);
+      this.flushFlow(now); this.projection('minute', x => x.onMinute(now / 1000));
       try { await this.resolveOutcomes(now); } catch (e) { this.log('resolve', e && e.stack || e); }
       // hourly refit, one (horizon, kind) per minute, only 60-180 s into a 5-minute block so it never meets a snapshot
       if (M % 60 === 6) this.refitQueue = HORIZONS.flatMap(h => LIVE_KINDS.map(kind => ({ h, kind })));
@@ -308,6 +321,7 @@ export class Collector {
       if (up != null) { upd.up = up; upd.up_src = srcName; upd.resolved_at = now; }
       const ks = Object.keys(upd);
       this.sql.exec(`UPDATE windows SET ${ks.map(k => k + ' = ?').join(', ')} WHERE h = ? AND start = ?`, ...ks.map(k => upd[k]), w.h, w.start);
+      if (up != null) this.projection('outcome', x => x.onOutcome(w.h, w.start, up));
     }
   }
 
@@ -474,7 +488,7 @@ export class Collector {
         ON CONFLICT(m, venue) DO UPDATE SET tb = flow.tb + excluded.tb, ts = flow.ts + excluded.ts, n = flow.n + excluded.n, liq_l = flow.liq_l + excluded.liq_l, liq_s = flow.liq_s + excluded.liq_s,
         o = coalesce(flow.o, excluded.o), h = max(coalesce(flow.h, excluded.h), coalesce(excluded.h, flow.h)), l = min(coalesce(flow.l, excluded.l), coalesce(excluded.l, flow.l)), c = coalesce(excluded.c, flow.c), v = coalesce(flow.v, 0) + coalesce(excluded.v, 0)`,
         b.m, b.venue, b.tb, b.ts, b.n, b.liq_l, b.liq_s, up, b.o, b.h, b.l, b.c, b.v || 0);
-      this.fl.delete(k);
+      this.fl.delete(k); this.projection('flush', x => x.onFlush(b.venue, b.m, up));
     }
     // a connected venue with no trades in a closed minute still gets a row, so coverage is measurable
     for (const v of ['cb', 'okx', 'byb']) { const s = this.ws[v]; if (s && s.sock && s.since && s.since <= (cur - 60) * 1000) this.sql.exec('INSERT OR IGNORE INTO flow (m, venue, tb, ts, n, liq_l, liq_s, up) VALUES (?,?,0,0,0,0,0,1)', cur - 60, v); }
@@ -498,6 +512,8 @@ export class Collector {
     }
     if (sorted) this.brti.sort((a, b) => a[0] - b[0]);
     const cut = Date.now() - KEEP_BRTI_MEM; let i = 0; while (i < this.brti.length && this.brti[i][0] < cut) i++; if (i) this.brti.splice(0, i);
+    if (pts.length > 1) this.projection('history', x => x.onHistory(Math.floor(pts[0][0] / 1000), Math.floor(pts[pts.length - 1][0] / 1000)));
+    if (pts.length && this.brti.length) this.projection('tick', x => x.onTick(x.lastTick()));
   }
 
   ohlc(venue, tMs, px, vol) {
@@ -510,7 +526,8 @@ export class Collector {
     if (!m.arg || !m.data) return;
     if (m.arg.channel === 'trades') for (const t of m.data) {
       const bv = OKX_BAR[t.instId]; if (bv) this.ohlc(bv, +t.ts, +t.px, +t.sz);
-      if (t.instId !== 'BTC-USDT-SWAP' && t.instId !== 'BTC-USDT') continue;
+      if (t.instId !== 'BTC-USDT-SWAP' && t.instId !== 'BTC-USDT') { this.projector?.onAlt(t.instId, +t.ts, +t.px); continue; }
+      this.projector?.onTrade('okx', +t.ts);
       const usd = +t.sz * (t.instId === 'BTC-USDT-SWAP' ? 0.01 : 1) * +t.px, b = this.bucket('okx', +t.ts);
       if (t.side === 'buy') b.tb += usd; else b.ts += usd; b.n++;
     } else if (m.arg.channel === 'mark-price') { for (const x of m.data) this.ohlc('ox_mark', +x.ts, +x.markPx, 0); }
@@ -526,7 +543,7 @@ export class Collector {
 
   onByb(m) {
     if (!m.topic || !Array.isArray(m.data)) return;
-    if (m.topic === 'publicTrade.BTCUSDT') for (const t of m.data) { const usd = +t.v * +t.p, b = this.bucket('byb', +t.T); if (t.S === 'Buy') b.tb += usd; else b.ts += usd; b.n++; }
+    if (m.topic === 'publicTrade.BTCUSDT') for (const t of m.data) { const usd = +t.v * +t.p, b = this.bucket('byb', +t.T); if (t.S === 'Buy') b.tb += usd; else b.ts += usd; b.n++; this.projector?.onTrade('byb', +t.T); }
     else if (m.topic === 'allLiquidation.BTCUSDT') for (const x of m.data) { const usd = +x.v * +x.p, b = this.bucket('byb', +x.T); if (x.S === 'Buy') b.liq_l += usd; else b.liq_s += usd; }
   }
 
