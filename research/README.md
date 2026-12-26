@@ -90,8 +90,9 @@ on official Kalshi settlements. Log loss in thousandths, lower is better; t-stat
 - From 14 to 7 minutes left the projection and Kalshi's own price at the same minute are tied over 2026 (260,204 calls: error
   563.1 against 563.3, side right 69.8 % for both), without using that price. It was slightly ahead until June and level since.
   In the last 6 minutes the market is better (82.9 against 82.7 % with 6 to 4 left, 91.7 against 91.4 % with 3 to 1 left),
-  all of it since July; part of that is the exchange proxy (on the 15 days with true BRTI ticks the gap shrinks to 1.5 to 6). Mixing the two with weights learned on July to September did not beat the market alone in October to
-  December.
+  mostly since July; in April to June it was ahead in the last minute only. Part of that is the exchange proxy (on the 15
+  days with true BRTI ticks the gap shrinks to 1.5 to 6). Mixing the two with weights learned on July to September did not
+  beat the market alone in October to December.
 - Direction inputs move the chance by about 1 point on average in October to December, and by more than 5 points in at most
   1 % of calls. In April to June, when the lean was strongest, it was 2.5 points on average at the open of 15m and 1h windows.
   Most of the improvement over btc-window's formula comes from the range part.
