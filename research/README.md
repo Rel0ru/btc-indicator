@@ -17,7 +17,8 @@ settle on the average of the 60 BRTI values before the close against the same av
   signal that could come from one exchange lagging another.
 
 Design choices were made on data before 2026-10-01. October to December was scored once with that design; the pull toward the
-target and the 60-day trust weights came out of that look, so for those two the live record is the independent test.
+target (with its shape) and the 60-day trust weights came out of that look, so for those the live record is the independent
+test.
 
 ## Time periods
 
@@ -66,7 +67,8 @@ How each one factors in:
 - Pull: in the last 2 to 7 minutes of real quarter-hours price now drifts back toward the 15-minute target. With 3 minutes
   left, per standard deviation of distance and in hundredths of an expected move: +0.8 in the second half of 2025, -5.3 in
   July to September 2026, -7.0 in October and November, -6.0 in December. Windows shifted off the clock stay between 0 and -4
-  with no trend, and 5-minute windows that end off the quarter-hour show no extra pull.
+  with no trend, and 5-minute windows that end off the quarter-hour show no extra pull. By distance the extra drift is
+  strongest about one expected move from the target (+5) and gone beyond three, so it enters as a hump (`pull_shape`).
   Kalshi's volume in these markets grew from 20,000 to 5.3 million contracts a window over the same months. Its weight is
   part of the daily trust fit.
 
@@ -77,17 +79,18 @@ on official Kalshi settlements. Log loss in thousandths, lower is better; t-stat
 
 | 15m windows | Minutes left | Against btc-window's formula | Direction inputs' part | Against Kalshi's price |
 | --- | --- | --- | --- | --- |
-| Jan-Mar | 15-11 / 10-7 / 6-4 / 3-2 / 1 | -5.3 / -6.5 / -8.9 / -9.8 / -1.8 | -3.1 / -1.3 / -1.0 / -0.5 / +0.1 | not collected |
-| Apr-Jun | same | -4.5 / -7.8 / -11.2 / -11.8 / -2.7 | -1.4 / -1.0 / -1.7 / -0.8 / +0.5 | not complete |
-| Jul-Sep | same | -2.4 / -6.6 / -9.3 / -6.4 / -3.1 | -0.4 / 0.0 / +0.7 / +0.7 / +0.9 | +1.8 / +1.1 / +6.9 / +15.0 / +23.5 |
-| Oct-Dec | same | -2.1 / -4.9 / -6.6 / -7.6 / -5.6 | -0.3 / -0.4 / -0.8 / -1.1 / -0.3 | +0.7 / +0.6 / +4.9 / +13.5 / +13.9 |
+| Jan-Mar | 15-11 / 10-7 / 6-4 / 3-2 / 1 | -5.2 / -6.5 / -8.9 / -9.7 / -1.8 | -3.1 / -1.3 / -0.9 / -0.4 / +0.2 | -2.5 / -1.9 / -2.1 / +0.1 / -1.3 |
+| Apr-Jun | same | -4.5 / -7.8 / -11.1 / -11.8 / -2.8 | -1.4 / -1.0 / -1.7 / -0.8 / +0.4 | -0.7 / -1.7 / +0.5 / +1.7 / +5.8 |
+| Jul-Sep | same | -2.4 / -6.6 / -9.3 / -6.5 / -3.0 | -0.4 / 0.0 / +0.7 / +0.6 / +1.0 | +1.8 / +1.2 / +6.9 / +14.9 / +23.6 |
+| Oct-Dec | same | -2.1 / -4.9 / -6.7 / -7.6 / -5.6 | -0.3 / -0.4 / -1.0 / -1.1 / -0.4 | +0.7 / +0.6 / +4.7 / +13.5 / +13.9 |
 
 - Calls come true at the rate they claim, at every horizon and time left (`public/backtest.json`). 15m windows with 10 to 7
-  minutes left: 65.0 % said, 64.3 % true; 75.1, 74.4; 85.0, 84.9; 92.5, 92.1; 97.0, 96.8. btc-window's formula at 75 % came
+  minutes left: 65.0 % said, 64.4 % true; 75.1, 74.5; 85.0, 84.9; 92.5, 92.1; 97.0, 96.8. btc-window's formula at 75 % came
   true 78 to 82 % of the time with 10 to 1 minutes left.
-- From 14 to 7 minutes left the error is within noise of Kalshi's own price at the same minute, without using that price. In
-  the last 6 minutes the market is better; part of that is the exchange proxy (on the 15 days with true BRTI ticks the gap
-  shrinks to 1.5 to 6). Mixing the two with weights learned on July to September did not beat the market alone in October to
+- From 14 to 7 minutes left the projection and Kalshi's own price at the same minute are tied over 2026 (260,204 calls: error
+  563.1 against 563.3, side right 69.8 % for both), without using that price. It was slightly ahead until June and level since.
+  In the last 6 minutes the market is better (82.9 against 82.7 % with 6 to 4 left, 91.7 against 91.4 % with 3 to 1 left),
+  all of it since July; part of that is the exchange proxy (on the 15 days with true BRTI ticks the gap shrinks to 1.5 to 6). Mixing the two with weights learned on July to September did not beat the market alone in October to
   December.
 - Direction inputs move the chance by about 1 point on average in October to December, and by more than 5 points in at most
   1 % of calls. In April to June, when the lean was strongest, it was 2.5 points on average at the open of 15m and 1h windows.

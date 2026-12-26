@@ -59,7 +59,9 @@ sources, the settlement rule, the projection, the models and the API; research/R
   OKX REST candles are often 429 too: OKX bars are also built from its trade/mark/index streams (`ox_*`) and merged
   with REST bars. After a long outage, seed `ox_*` rows with `node scripts/seed_okx_bars.mjs <url> <ADMIN_TOKEN>`.
   Yahoo futures bars lag ~10 min; their features end 15 min before T.
-- A new deploy reaches the DO when it restarts, usually within a few minutes. `git stash` fails in this SHA-256 repo;
+- A deploy reaches the DO about 5 minutes later: since 2026-10-30 Cloudflare lets a busy object keep its old code for up to
+  300 s, then restarts it, at the same point of the next 5-minute block. Until then `/api/*` answers with the old code
+  while the page is already new. `git stash` fails in this SHA-256 repo;
   move uncommitted work with `git diff > file` / `git apply`.
 
 ## Projection
@@ -68,7 +70,7 @@ sources, the settlement rule, the projection, the models and the API; research/R
   `scripts/projection-fixture.json`, which `research/export.py` writes together with the weights.
 - A change to an input or formula goes through both files, then `backtest.py`, then `export.py` (steps in
   research/README.md; two years of data, about 2.5 GB, fit in a cloud session).
-- `MODEL.version` keys `proj_day`, so a refit starts from the 60 days shipped with it. `proj` rows keep the version that made
+- `MODEL.version` (last day of data plus a content tag) keys `proj_day`, so a refit starts from the 60 days shipped with it. `proj` rows keep the version that made
   them; the live record in `proj_sum` runs across versions.
 - Training prices are Binance's 1-second archive, live prices are BRTI. A signal built from the gap between two exchanges looks
   strong on the archive and is mostly absent on BRTI.

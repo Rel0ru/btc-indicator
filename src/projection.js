@@ -63,6 +63,8 @@ function pullHats(tau, k) {                   // piecewise-linear in minutes lef
   const w = [0, 0, 0, 0], x = Math.max(tau, k[0]); if (x >= k[4]) return w;
   let i = 0; while (x > k[i + 1]) i++; const f = (x - k[i]) / (k[i + 1] - k[i]); w[i] = 1 - f; if (i < 3) w[i + 1] = f; return w;
 }
+// the pull is strongest `peak` expected moves from the 15-minute target and gone beyond about three
+const pullShape = (z, peak) => { const x = z / peak; return x * Math.exp((1 - x * x) / 2); };
 function finalWidth(left, tab) {
   if (left >= tab[0][0]) return tab[0][1];
   for (let i = 1; i < tab.length; i++) if (left >= tab[i][0]) { const [a, x] = tab[i], [b, y] = tab[i - 1]; return x + (y - x) * (left - a) / (b - a); }
@@ -139,7 +141,7 @@ export function project(S, win, theta, M = MODEL) {
   const B = [lean * (1 - late), lean * late, alt, 0, 0, 0, 0, l0];
   if (win.end % 900 === 0 && tau < M.pull[4]) {          // the pull is toward the target of the 15-minute window ending now
     const K = win.end - win.start === 900 ? win.strike : S.avg(win.end - 900);
-    if (K > 0) { const g = -Math.tanh(LN(mid / K) / s); pullHats(tau, M.pull).forEach((h, j) => { B[3 + j] = g * h; }); }
+    if (K > 0) { const g = -pullShape(LN(mid / K) / s, M.pullPeak); pullHats(tau, M.pull).forEach((h, j) => { B[3 + j] = g * h; }); }
   }
   let l = l0; for (let j = 0; j < 8; j++) l += B[j] * theta[j];
   const p = done != null ? p0 : sigm(l), trust = theta[0] * (1 - late) + theta[1] * late, slope = p0 * (1 - p0);
