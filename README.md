@@ -21,9 +21,9 @@ matched Polymarket's `priceToBeat`/`settlementPrice` to the cent where both exis
 period and weight was chosen, with the test results, is in [`research/README.md`](research/README.md).
 
 1. **Range.** One expected move until settlement, from volatility over 5 min, 15 min, 1 h, 4 h and 24 h, recent sudden moves
-   (1, 2, 5, 15 min), trading activity (1 min, 5 min, 1 h against 24 h) and the time of day. The distance to the target
-   divided by that move gives the chance, with a Student t distribution. In the final minute the part of the 60-second
-   average that is already locked in is counted exactly.
+   (1, 2, 5, 15 min), trading activity (1 min, 5 min, 1 h against 24 h), the time of day and the day of the week (Saturday
+   moves are about half the size of a weekday's). The distance to the target divided by that move gives the chance, with a
+   Student t distribution. In the final minute the part of the 60-second average that is already locked in is counted exactly.
 2. **Lean.** RSI 14 on 5-minute candles, the EMA 9/21 gap on 15-minute candles, the run of 15-minute results, Bollinger
    position on 1-minute candles, and the last minute of ETH and SOL against BTC shift the log-odds. Candles end at the current
    second, so none is half formed. Weights depend on minutes left and on the distance from the target.
@@ -39,10 +39,11 @@ exchange prices, each called by a model fitted only on earlier data. *Live* is e
 minute of 5m and 15m windows and 17 fixed minutes of 1h windows (`CALLS`), `src/projector.js` stores the chance, the range
 part alone, btc-window's formula and both venues' quotes at that moment (`proj`), and fills in the official result later.
 
-15-minute windows in the backtest, said and came true: 65.0 % and 64.4 %, 75.1 and 74.5, 85.0 and 84.9, 97.0 and 96.8 (10 to
+15-minute windows in the backtest, said and came true: 65.0 % and 64.2 %, 75.1 and 74.3, 85.0 and 84.5, 97.0 and 96.9 (10 to
 7 minutes left). In every quarter and at every time left its error was lower than that of btc-window's formula. From 14 to 7
 minutes left it ties Kalshi's own price at the same minute (69.8 % of favored sides right for both, 260,204 calls); in the
-last 6 minutes the market is better, mostly since July.
+last 6 minutes the market is better, mostly since July. When the two are 10 or more points apart that late, the result rate has
+matched the market's number (54.6 % against 55.1 % true, where the projection said 36.8 %), so the card says so.
 
 ## Data
 

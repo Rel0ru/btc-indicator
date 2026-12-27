@@ -58,9 +58,11 @@ the rule can go too.
   reference with BTC's price path only.
 - A model's distance from the market price is not shown as an edge, because tests found none in it: at the open it mostly
   measures BTC's last-minute drift against the 60-second strike (#15), and inside the window mixing the projection with
-  Kalshi's price did not beat that price alone (research/README.md). The page puts the projection and the market side by side;
-  the `mkt` card shows a gap only under `headline().showGap`, once the edge also holds on calls issued after the model first
-  passed validation. That first pass is kept (`gates` table), since a test repeated every hour passes by chance eventually.
+  Kalshi's price did not beat that price alone; since July, 10+ points apart late in a 15m window, the result rate matched
+  the market's number (research/README.md). The page puts the projection and the market side by side and says so when they
+  are that far apart (`apart` in `public/index.html`); the `mkt` card shows a gap only under `headline().showGap`, once the
+  edge also holds on calls issued after the model first passed validation. That first pass is kept (`gates` table), since a
+  test repeated every hour passes by chance eventually.
 - A backfillable feature added later may be patched into stored live snapshots (`/api/admin/ingest` `patches`,
   computed from the same endpoints for those opens) so models can use it at once; backfill snapshots can be rebuilt
   with `replace: true`. Neither touches issued predictions.

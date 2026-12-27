@@ -103,11 +103,14 @@ class Grid:
         et = idx.tz_convert('America/New_York')
         self.mod = np.asarray(et.hour) * 60 + np.asarray(et.minute)
         self.weekend = (np.asarray(et.day_of_week) >= 5).astype(int)
+        self.hour = np.asarray(et.day_of_week) * 24 + self.mod / 60      # hour of the New York week, Monday 0:00 = 0
         self.evening = (np.asarray(et.hour) >= 16).astype(float)
         self.day = np.arange(self.M + 1) // 1440
         self.a, self.b = fit_from, fit_to
         self.profile = self._profile(fit_from, fit_to)
-        self.season = self.profile[self.weekend, self.mod]
+        self.week = self._week(fit_from, fit_to)
+        level = np.interp(self.hour, np.arange(169), np.log(np.append(self.week, self.week[0])))
+        self.season = self.profile[self.weekend, self.mod] * np.exp(level)
         self._s = np.concatenate([[0.], np.cumsum(self.season[1:])])
         self._r = np.concatenate([[0.], np.cumsum(self.RV[1:])])
         self.LV = {k: .5 * np.log(np.maximum(self.rv(k), 1e-13)) - .5 * np.log(self.past(k)) for k in VOL}
@@ -149,6 +152,14 @@ class Grid:
             sharp = np.isin(np.arange(1440), [511, 512, 571, 572, 601, 841, 871]) if w == 0 else np.zeros(1440, bool)
             out[w] = sm * burst * np.where(sharp, np.maximum(s / sm / burst, 1), 1)
         return out
+
+    def _week(self, a, b):
+        """How busy the day around each hour of the New York week usually is, relative to the week around it (variance)."""
+        r = np.concatenate([[0.], np.cumsum(self.RV[1:])])
+        m = np.arange(max(a, 5040), min(b, self.M) - 5040)
+        m = m[m % 60 == 0]
+        x = np.log((r[m + 720] - r[m - 720]) / 1440) - np.log((r[m + 5040] - r[m - 5040]) / 10080)
+        return np.exp(pd.Series(x).groupby(self.hour[m].astype(int)).mean().reindex(range(168)).values)
 
     def ahead(self, tau):
         """Season over the remaining minutes; the final minute counts one third because settlement averages it."""
@@ -222,7 +233,10 @@ def _node(tau):
     m = np.arange(G.a, G.b - tau, 2)
     r, off, X = G.lA[m + tau] - G.lp[m], .5 * np.log(G.ahead(tau)[m]), G.range_columns()[m]
     ok = np.isfinite(X).all(1) & np.isfinite(r)
-    return tau, fit_range_node(X[ok], r[ok], off[ok])
+    X, r, off, we = X[ok], r[ok], off[ok], G.weekend[m][ok]
+    g, _ = fit_range_node(X, r, off)
+    u = r * np.exp(-off - X @ g)                              # weekend moves are smaller at the core with fatter tails
+    return tau, (g, [fit_range_node(np.ones(((we == k).sum(), 1)), u[we == k], 0.) for k in (0, 1)])
 
 
 def at(nodes, values, tau):
@@ -254,7 +268,8 @@ class Model:
         with ProcessPoolExecutor(workers) as ex:
             nodes = dict(ex.map(_node, NODES))
         self.g = np.array([nodes[t][0] for t in NODES])
-        self.nu = np.array([nodes[t][1] for t in NODES])
+        self.shift = np.array([[k[0][0] for k in nodes[t][1]] for t in NODES])      # log scale and tail: weekday, weekend
+        self.nu = np.array([[k[1] for k in nodes[t][1]] for t in NODES])
         self.stats = {}
         for n, x in G.readings().items():
             r = x[G.a:G.b:3]
@@ -275,8 +290,9 @@ class Model:
 
     def expected_move(self, tau):
         if tau not in self._cache:
-            g, nu = at(NODES, self.g, tau), float(at(NODES, self.nu, tau))
-            self._cache[tau] = (np.sqrt(self.G.ahead(tau)) * np.exp(np.nan_to_num(self.G.range_columns()) @ g), nu)
+            g, k = at(NODES, self.g, tau), self.G.weekend
+            s = np.sqrt(self.G.ahead(tau)) * np.exp(np.nan_to_num(self.G.range_columns()) @ g + at(NODES, self.shift, tau)[k])
+            self._cache[tau] = (s, at(NODES, self.nu, tau)[k])
         return self._cache[tau]
 
     def lean_design(self, m, z):
@@ -296,7 +312,7 @@ class Model:
                 w = np.arange(G.a, G.b - L)
                 m = w + L - tau
                 z = (G.lp[m] - G.lA[w]) / s[m]
-                p = student.cdf(z, nu)
+                p = student.cdf(z, nu[m])
                 B = self.lean_design(m, z)
                 Ht += (B * (p * (1 - p))[:, None]).T @ B
                 gt += B.T @ ((G.A[w + L] >= G.A[w]) - p)
@@ -311,7 +327,7 @@ class Model:
         G, tau, m = self.G, L - el, w + el
         s, nu = self.expected_move(tau)
         z = (G.lp[m] - G.lA[w]) / s[m]
-        p0 = np.clip(student.cdf(z, nu), 1e-5, 1 - 1e-5)
+        p0 = np.clip(student.cdf(z, nu[m]), 1e-5, 1 - 1e-5)
         l0 = np.log(p0 / (1 - p0))
         c = self.w @ hats(tau)
         D = self.lean_design(m, z)

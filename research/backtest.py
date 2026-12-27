@@ -75,6 +75,23 @@ def load(path):
     return rows, G
 
 
+def apart(rows, G, mk):
+    """15m windows where the projection and Kalshi's price differ: what each said, on the side the market favors more, and
+    how often that side won."""
+    R = [r for r in rows if r['L'] == 15]
+    p, y, w = (np.concatenate([r[k] for r in R]) for k in ('p', 'y', 'w'))
+    left = 15 - np.concatenate([np.full(len(r['w']), r['el']) for r in R])
+    m = np.concatenate([[mk.get((v, r['el']), np.nan) for v in r['w']] for r in R])
+    late = G.t0 + 60 * w >= np.datetime64('2026-07-01', 's').astype(int)
+    print('\nprojection and market apart by (points), 15m windows: projection, market, came true')
+    for name, per in (('before July', ~late), ('since July', late)):
+        for hi, lo in ((14, 7), (6, 1)):
+            for a, b in ((0, 5), (5, 10), (10, 100)):
+                k = per & (left <= hi) & (left >= lo) & (100 * abs(p - m) >= a) & (100 * abs(p - m) < b)
+                up = m[k] > p[k]
+                print(f'{name} {hi}-{lo} min left, {a}-{b}: ' + ', '.join(f'{100 * np.where(up, v[k], 1 - v[k]).mean():.1f}' for v in (p, m, y)) + f' ({k.sum()} calls)')
+
+
 def report(path, out=None):
     rows, G = load(path)
     mk = market_mids(path, G)
@@ -93,6 +110,8 @@ def report(path, out=None):
                         d = logloss(p[k], y[k]) - logloss(np.clip(m[k], .002, .998), y[k])
                         s += f" | market n={k.sum()} {logloss(np.clip(m[k], .002, .998), y[k]).mean():6.1f}, full minus market {d.mean():+.1f} (t {day_t(d, w[k] // 1440):+.1f})"
                 print(s)
+    if mk:
+        apart(rows, G, mk)
     rec = []
     for L in CALLS:
         for hi, lo in LEFT[L]:

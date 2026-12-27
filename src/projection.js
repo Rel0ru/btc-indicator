@@ -44,11 +44,19 @@ export function tInv(p, nu) { let lo = -60, hi = 60; for (let i = 0; i < 60; i++
 // ---------- time of day ----------
 // minutes to add to UTC for New York time at second t
 export function etOffset(t) { const p = etParts(t), d = (+p.hour * 60 + +p.minute - Math.floor(t / 60) % 1440 + 2160) % 1440 - 720; return d; }
-const local = (t, off) => { const m = Math.floor(t / 60) + off, day = Math.floor(m / 1440); return { mod: m - day * 1440, weekend: (day + 4) % 7 === 0 || (day + 4) % 7 === 6 ? 1 : 0 }; };
-// typical variance per minute by New York time, as a curve that can be integrated between any two seconds
+const local = (t, off) => { const m = Math.floor(t / 60) + off, day = Math.floor(m / 1440), dow = (day + 3) % 7; return { mod: m - day * 1440, dow, weekend: dow >= 5 ? 1 : 0 }; };   // dow: Monday 0
+// typical variance of every minute of the New York week: the shape of the day (weekday or weekend) times how busy the day
+// around that hour of the week usually is
+const weeks = new WeakMap();
+function weekOf(M) {
+  let w = weeks.get(M); if (w) return w; w = new Float64Array(10080);
+  for (let i = 0; i < 10080; i++) { const h = Math.floor(i / 60), f = i / 60 - h; w[i] = M.profile[i >= 7200 ? 1 : 0][i % 1440] * Math.exp(LN(M.week[h]) * (1 - f) + LN(M.week[(h + 1) % 168]) * f); }
+  weeks.set(M, w); return w;
+}
+// the same as a curve that can be integrated between any two seconds
 function seasonCurve(t, M) {
-  const off = etOffset(t), m0 = Math.floor(t / 60) - 1442, n = 1442 + 66, v = new Float64Array(n + 2), c = new Float64Array(n + 2);
-  for (let i = 1; i <= n + 1; i++) { const l = local((m0 + i) * 60, off); v[i] = M.profile[l.weekend][l.mod]; c[i] = c[i - 1] + v[i]; }
+  const off = etOffset(t), m0 = Math.floor(t / 60) - 1442, n = 1442 + 66, v = new Float64Array(n + 2), c = new Float64Array(n + 2), W = weekOf(M);
+  for (let i = 1; i <= n + 1; i++) { const l = local((m0 + i) * 60, off); v[i] = W[l.dow * 1440 + l.mod]; c[i] = c[i - 1] + v[i]; }
   const at = s => { const x = s / 60 - m0, i = Math.floor(x); return c[i] + (x - i) * v[i + 1]; };
   return { off, sum: (a, b) => at(b) - at(a), last: end => v[Math.round(end / 60) - m0] };
 }
@@ -116,9 +124,9 @@ const SQ59 = Math.sqrt(59 * 60 * 119 / 6);
 // size of one expected move until `end` (log price) and the tail parameter
 function expectedMove(S, end, M) {
   const left = end - S.t, tau = Math.max(left / 60, 1), at = place(M.nodes, tau);
-  const dot = g => g.reduce((a, w, j) => a + w * S.row[j], 0), e = lerp([dot(M.range[at[0]]), dot(M.range[at[0] + 1])], [0, at[1]]);
+  const k = S.weekend ? 1 : 0, dot = i => M.range[i].reduce((a, w, j) => a + w * S.row[j], M.shift[i][k]), e = dot(at[0]) * (1 - at[1]) + dot(at[0] + 1) * at[1];
   const ahead = (left > 60 ? S.curve.sum(S.t, end - 60) : 0) + S.curve.last(end) / 3;
-  return { s: Math.sqrt(ahead) * Math.exp(e), nu: lerp(M.nu, at) };
+  return { s: Math.sqrt(ahead) * Math.exp(e), nu: M.nu[at[0]][k] * (1 - at[1]) + M.nu[at[0] + 1][k] * at[1] };
 }
 
 // ---------- one window ----------
