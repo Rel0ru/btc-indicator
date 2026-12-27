@@ -35,24 +35,36 @@ sources, the settlement rule, the projection, the models and the API; research/R
 - `scripts/outcomes.py`, `scripts/kalshi_candles.py`, `scripts/download.mjs`, `scripts/build.mjs`: backfill.
   `scripts/seed_okx_bars.mjs`: refill stream-built OKX bars. `scripts/check.mjs`: checks.
 
-## Rules of this repo
+## Design notes
 
-- Use btc-window's public API (https://btc-window.reloru.workers.dev) for BRTI, window timing and Kalshi/Polymarket
-  BTC prices. Do not open a Kalshi connection here. Do not deploy to btc-window. (`research/data.py` downloads settled
-  markets and past prices from Kalshi's public history endpoints, which btc-window's proxy does not carry; the Worker opens none.)
-- Live and backfill features must come from the same `computeFeatures()`. A feature belongs in `BACKFILLABLE`
-  only if its history can be fetched with the same definition (bars closed by T, same venue and endpoint).
-- Predictions are written once (`INSERT OR IGNORE`) at issue time and never rewritten; the live record is built only
-  from those rows. Replay rows have `origin = 'replay'` and are shown separately.
-- The projection opens the page. Among the at-the-open models the headline is the market-anchored one (`mkt`): logit offset = the market price at issue, captured once in the
-  snapshot (`quoteAt`) and stored as quote offset 0. Never compare an unanchored model's probability with the market
-  as if the difference were an edge; the page shows a gap only under the `headline().showGap` rule, which needs the
-  edge confirmed on calls issued after the model first passed validation (`gates` table, `gateStatus`, never reset).
-  `mkt_px` is the anchored reference with BTC's price path only.
+Claude sessions wrote this file; the user did not. A rule below stands on the reason beside it, and once that reason is gone
+the rule can go too.
+
+- BRTI, window timing and Kalshi/Polymarket BTC prices come from btc-window's public API
+  (https://btc-window.reloru.workers.dev): its Kalshi socket already carries them, so only that Worker needs the Kalshi key.
+  One socket to it delivered 78,005 index ticks in the 78,004 s to 2026-12-27 02:47 UTC. Kalshi allows 200 open sockets per
+  user (docs.kalshi.com/getting_started/rate_limits), so a direct connection here is an option for data btc-window does not
+  carry. `research/data.py` reads settled markets and past prices straight from Kalshi's public history endpoints.
+- A btc-window deploy restarts that feed. The socket here reconnects by itself, the history it sends fills the missed ticks,
+  and only calls whose minute mark arrives more than 10 s late are skipped. `onBtcw` in `src/collector.js` parses its
+  messages, so a change to their format needs the same change there.
+- Live and backfill features come from the same `computeFeatures()`, so a model is trained on the numbers it sees live. For
+  the same reason `BACKFILLABLE` holds only features whose history can be fetched with the same definition (bars closed by T,
+  same venue and endpoint).
+- Predictions are written once (`INSERT OR IGNORE`) at issue time and stay as issued: the live record means something only if
+  nothing in it changed after the result was known. Replay rows have `origin = 'replay'` and are shown separately.
+- The projection opens the page. The at-the-open models sit below it, led by the market-anchored one (`mkt`): logit offset =
+  the market price at issue, captured once in the snapshot (`quoteAt`) and stored as quote offset 0. `mkt_px` is the anchored
+  reference with BTC's price path only.
+- A model's distance from the market price is not shown as an edge, because tests found none in it: at the open it mostly
+  measures BTC's last-minute drift against the 60-second strike (#15), and inside the window mixing the projection with
+  Kalshi's price did not beat that price alone (research/README.md). The page puts the projection and the market side by side;
+  the `mkt` card shows a gap only under `headline().showGap`, once the edge also holds on calls issued after the model first
+  passed validation. That first pass is kept (`gates` table), since a test repeated every hour passes by chance eventually.
 - A backfillable feature added later may be patched into stored live snapshots (`/api/admin/ingest` `patches`,
   computed from the same endpoints for those opens) so models can use it at once; backfill snapshots can be rebuilt
   with `replace: true`. Neither touches issued predictions.
-- Binance and Deribit block Cloudflare egress; Bybit blocks US egress (the DO must stay in `weur`). Deribit comes
+- Binance and Deribit block Cloudflare egress; Bybit blocks US egress, so the DO runs in `weur`. Deribit comes
   through the relay; Binance also blocks the VM (US), so it is not used.
 - Coinbase REST 1-min candles lag ~3 min and Coinbase often returns 429 to Workers; live Coinbase BTC-USD and USDT-USD
   bars come from the Advanced Trade stream (`flow` venues `cb`, `cbu`; the classic ws-feed sends Workers no matches).
