@@ -64,6 +64,7 @@ svg text{fill:var(--mute);font-size:10px}
 .hero{font-size:clamp(40px,13vw,52px);white-space:nowrap;line-height:1.05;font-weight:700;letter-spacing:-.02em;margin:14px 0 2px}
 .cap{color:var(--mute)}
 .mk{margin-top:10px;font-size:15px}
+.apart{margin-top:8px;padding-left:10px;border-left:3px solid var(--warn);font-size:13px}
 .rng{display:block;width:100%;height:auto;margin:14px 0 4px;overflow:visible}
 .rng text{font-size:11px;fill:var(--mute)}
 .rng .t{fill:var(--ink)}
@@ -130,7 +131,7 @@ details.old>summary{cursor:pointer;font-size:15px;font-weight:600;min-height:32p
       <tr><td>Volatility</td><td>5 min, 15 min, 1 h, 4 h and 24 h together. More time left puts more weight on the longer ones.</td></tr>
       <tr><td>Sudden moves</td><td>1, 2, 5 and 15 min. A fast move means bigger moves ahead.</td></tr>
       <tr><td>Trading activity</td><td>1 min, 5 min and 1 h against the 24-hour norm (OKX and Bybit).</td></tr>
-      <tr><td>Time of day</td><td>New York clock and weekends; the first minutes after each quarter-hour run hot.</td></tr>
+      <tr><td>Day and time</td><td>New York clock. Saturday moves are about half the size of a weekday's, Sunday's a bit smaller. The first minutes after each quarter-hour run hot.</td></tr>
     </table>
     <p class="note">With the target, the price now and the time left, this gives most of the chance. <span id="mv"></span></p>
   </div>
@@ -146,12 +147,13 @@ details.old>summary{cursor:pointer;font-size:15px;font-weight:600;min-height:32p
       <tr><td>Momentum over 24 h or longer</td><td>Helped in one period, hurt in the next.</td></tr>
       <tr><td>Coinbase premium, futures gap</td><td>Predicted only one exchange catching up with the others, not the settlement index.</td></tr>
       <tr><td>Order-book imbalance, taker buying and selling</td><td>Real but small; nothing left once the inputs above are in.</td></tr>
-      <tr><td>Funding, open interest, long/short ratios, implied volatility, day of week, round numbers</td><td>No reliable effect within an hour.</td></tr>
+      <tr><td>Funding, open interest, long/short ratios, implied volatility, round numbers</td><td>No reliable effect within an hour.</td></tr>
     </table>
   </div>
   <div class="sec">
     <h3>How it was tested</h3>
     <p class="note">241 readings (indicators at different lookbacks) were screened on 25 months of second-by-second prices. A model fitted only on earlier data then called every window of 2026: 32,600 real Kalshi 15-minute windows with their official results, plus 5-minute and 1-hour windows on the same settlement rule. From 14 to 7 minutes left it ties Kalshi's own price at the same minute: both favored the right side 69.8% of the time over 260,000 calls. In the last 6 minutes the market is better, mostly since July.</p>
+    <p class="note">When the two are 10 or more points apart, the market has been the one to go by. Since July, in the last 6 minutes of 15-minute windows, the projection averaged 37% in those cases, the market 55%, and 55% came true. With 14 to 7 minutes left it was 27%, 40% and 35%.</p>
     <p class="note">The lean toward reversal was strong until mid-2026 and is weaker now, and since July price is pulled back toward the 15-minute target near the close. Both weights are reset every day from the last 60 days of windows.</p>
     <p class="note">Settlement is the average of the 60 index values before the close, against the same average before the open. A tie goes Up.</p>
   </div>
@@ -395,6 +397,12 @@ function market(w) {
   if (k == null && p == null) return '<span class="cap">Market: no clean price right now</span>';
   return `<span class="cap">Market:</span> ${arrow(up)}${up ? 'Up' : 'Down'} ${[k != null ? `${f(k)} <span class="cap">Kalshi</span>` : '', p != null ? `${f(p)} <span class="cap">Polymarket</span>` : ''].filter(Boolean).join(' \u00b7 ')}`;
 }
+// far from the market: say whose number has held up in such cases (research/README.md). Shown from 10 points, gone below 8
+const far = {};
+function apart(h, w) {
+  const m = q => q && q[0] != null && q[1] != null && q[1] - q[0] <= 0.10 ? (q[0] + q[1]) / 2 : null, k = m(w.k) ?? m(w.pm), d = k == null ? 0 : Math.abs(w.p - k); far[h] = d >= (far[h] ? 0.08 : 0.10);
+  return far[h] ? `<div class="apart">Far from the market. When the two were 10+ points apart in 15-minute windows since July, the market's number was the better one.</div>` : '';
+}
 function pcard(h) {
   const C = PJ.cur, w = C && C.windows && C.windows[h], left = w ? Math.max(0, w.end - (Date.now() + PJ.skew) / 1000) : 0;
   if (!w) return `<div class="when"><b>${NAME[h]}</b></div><p class="cap">${C ? 'The index feed is reconnecting. The projection returns with the next price.' : 'Connecting\u2026'}</p>`;
@@ -402,7 +410,7 @@ function pcard(h) {
   if (w.p == null) return top + `<p class="cap">${w.strike ? 'Waiting for the next window.' : 'Waiting for the target of this window.'}</p>`;
   const s = side(w.p), d = C.px - w.strike;
   return top + `<div class="hero">${arrow(s.up)}${s.word} ${whole(s.x)}</div><div class="cap">chance it settles ${s.word}</div>
-    <div class="mk">${market(w)}</div>${rangeChart(w, C.px)}
+    <div class="mk">${market(w)}</div>${apart(h, w)}${rangeChart(w, C.px)}
     <div class="kv"><span>Target</span><span>${usd(w.strike)}</span><span>Now</span><span>${usd(C.px)} (${signed(d)})</span><span>Likely close (80%)</span><span>${cash(w.lo)}\u2013${cash(w.hi)}</span>${w.locked ? `<span>Average locked in</span><span>${w.locked} of 60 s, heading for ${usd(w.mid)}</span>` : ''}</div>
     <div class="why">${why(w, C.readings)}</div>${like(h, w)}`;
 }

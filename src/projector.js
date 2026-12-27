@@ -125,7 +125,7 @@ export class Projector {
         if (w >= 0.5 * k) o.push(Math.log(Math.max(q / w, 0.5)) - Math.log(Math.max(bases[v], 1)));
       }
       if (!o.length) return null; const [, a, b] = MODEL.bridge.find(x => x[0] === k);
-      return a + b * (o.reduce((s, x) => s + x, 0) / o.length - Math.log(past));
+      return a + b * o.reduce((s, x) => s + x, 0) / o.length - Math.log(past);
     };
     const alt = () => Object.keys(self.altPx).map(inst => {
       const a = self.altPx[inst], at = s => { for (let i = a.length - 1; i >= 0; i--) if (a[i][0] < s) return s - a[i][0] <= 30 ? a[i][1] : null; return null; };

@@ -18,7 +18,7 @@ settle on the average of the 60 BRTI values before the close against the same av
 
 Design choices were made on data before 2026-10-01. October to December was scored once with that design; the pull toward the
 target (with its shape) and the 60-day trust weights came out of that look, so for those the live record is the independent
-test.
+test. The day-of-week part was added on 2026-12-27, after the first live Saturday showed the range too wide.
 
 ## Time periods
 
@@ -34,11 +34,35 @@ alone (log-likelihood, thousandths, on months the fit never saw):
 
 The model blends 5 min, 15 min, 1 h, 4 h and 24 h with weights that shift toward the longer ones as more time is left. The
 time-of-day profile (New York clock, weekday/weekend, bursts after each quarter-hour) enters at full weight: its fitted
-coefficient is 0.97 to 1.01. Recent absolute moves (1, 2, 5, 15 min) and trade counts (1, 5, 60 min against 24 h) add
-another 2.5 to 6 thousandths. Implied volatility (DVOL), 3- and 7-day lookbacks and jump measures add under 1.
+coefficient is 0.97 to 1.01 (see also *Day of the week*). Recent absolute moves (1, 2, 5, 15 min) and trade counts (1, 5, 60
+min against 24 h) add another 2.5 to 6 thousandths. Implied volatility (DVOL), 3- and 7-day lookbacks and jump measures add
+under 1.
 
 For direction, readings with a memory of about 20 minutes to 5 hours carry the signal. At 24 hours and beyond the sign flips
 between periods.
+
+### Day of the week
+
+The variance of price around noon in New York is 0.27 to 0.30 of the week's average on Saturdays, 0.69 to 0.73 on Sundays
+and 1.01 to 1.14 on weekdays, the same in every fit. The first version had weekday and weekend shapes of the day but no
+level for the day itself, so on Saturdays it expected too much: 1h calls of 75 % came true 79.5 % of the time and calls of
+85 % 89.5 %; 5m calls 78.3 and 86.9 %. Two things fix it: the profile is multiplied by the usual level around each hour of
+the week (`Grid._week`), and weekends get their own scale and tail (`Model.shift`, `Model.nu`: a narrower core and fatter
+tails). Walk-forward over 2026, error in thousandths against the version without them (scored on the exchange price the
+calls use; on official results 15m is -0.01):
+
+| Windows | All days | Saturdays | By quarter | Saturday 75 % and 85 % came true |
+| --- | --- | --- | --- | --- |
+| 5m | -0.15 (t -3.6) | -0.57 | -0.10 / -0.11 / -0.25 / -0.15 | 78.3 and 86.9 before, 76.6 and 85.5 now |
+| 15m | -0.03 (t -0.5) | -0.16 | -0.13 / -0.24 / +0.05 / +0.17 | 75.7 and 85.8 before, 73.5 and 83.4 now |
+| 1h | -0.32 (t -2.2) | -2.13 | +0.08 / -0.12 / -0.70 / -0.49 | 79.5 and 89.5 before, 77.3 and 86.7 now |
+
+A replay of Saturday 2026-12-26 on index ticks, which neither version had seen, agrees: squared error on 1h windows 0.0982 now
+against 0.1030 before (373 calls), 5m and 15m unchanged within 0.001.
+
+Tried on top and left out: how much of the last 15 minutes' move comes back over the next 15 (2 % on weekdays, 6 to 7 % on
+Saturdays, 0 to 1 % on Sundays, the same in 2025 and 2026) and a Saturday reading of the last 5 minutes. Both effects are
+real, but the lean already covers most of them: at most 0.03 thousandths of further gain.
 
 ## Indicators
 
@@ -79,13 +103,13 @@ on official Kalshi settlements. Log loss in thousandths, lower is better; t-stat
 
 | 15m windows | Minutes left | Against btc-window's formula | Direction inputs' part | Against Kalshi's price |
 | --- | --- | --- | --- | --- |
-| Jan-Mar | 15-11 / 10-7 / 6-4 / 3-2 / 1 | -5.2 / -6.5 / -8.9 / -9.7 / -1.8 | -3.1 / -1.3 / -0.9 / -0.4 / +0.2 | -2.5 / -1.9 / -2.1 / +0.1 / -1.3 |
-| Apr-Jun | same | -4.5 / -7.8 / -11.1 / -11.8 / -2.8 | -1.4 / -1.0 / -1.7 / -0.8 / +0.4 | -0.7 / -1.7 / +0.5 / +1.7 / +5.8 |
-| Jul-Sep | same | -2.4 / -6.6 / -9.3 / -6.5 / -3.0 | -0.4 / 0.0 / +0.7 / +0.6 / +1.0 | +1.8 / +1.2 / +6.9 / +14.9 / +23.6 |
-| Oct-Dec | same | -2.1 / -4.9 / -6.7 / -7.6 / -5.6 | -0.3 / -0.4 / -1.0 / -1.1 / -0.4 | +0.7 / +0.6 / +4.7 / +13.5 / +13.9 |
+| Jan-Mar | 15-11 / 10-7 / 6-4 / 3-2 / 1 | -5.4 / -6.7 / -8.8 / -9.7 / -1.8 | -3.2 / -1.3 / -0.8 / -0.3 / +0.1 | -2.6 / -2.1 / -2.1 / +0.1 / -1.2 |
+| Apr-Jun | same | -4.5 / -8.1 / -11.3 / -11.9 / -2.8 | -1.4 / -0.9 / -1.5 / -0.8 / +0.3 | -0.7 / -2.0 / +0.3 / +1.5 / +5.8 |
+| Jul-Sep | same | -2.2 / -6.5 / -9.2 / -6.7 / -3.9 | -0.5 / 0.0 / +0.7 / +0.5 / +1.0 | +2.1 / +1.3 / +7.0 / +14.7 / +22.7 |
+| Oct-Dec | same | -1.7 / -4.8 / -6.7 / -7.9 / -5.9 | -0.5 / -0.6 / -1.3 / -1.1 / -0.3 | +1.2 / +0.7 / +4.7 / +13.2 / +13.6 |
 
 - Calls come true at the rate they claim, at every horizon and time left (`public/backtest.json`). 15m windows with 10 to 7
-  minutes left: 65.0 % said, 64.4 % true; 75.1, 74.5; 85.0, 84.9; 92.5, 92.1; 97.0, 96.8. btc-window's formula at 75 % came
+  minutes left: 65.0 % said, 64.2 % true; 75.1, 74.3; 85.0, 84.5; 92.5, 92.1; 97.0, 96.9. btc-window's formula at 75 % came
   true 78 to 82 % of the time with 10 to 1 minutes left.
 - From 14 to 7 minutes left the projection and Kalshi's own price at the same minute are tied over 2026 (260,204 calls: error
   563.1 against 563.3, side right 69.8 % for both), without using that price. It was slightly ahead until June and level since.
@@ -93,6 +117,14 @@ on official Kalshi settlements. Log loss in thousandths, lower is better; t-stat
   mostly since July; in April to June it was ahead in the last minute only. Part of that is the exchange proxy (on the 15
   days with true BRTI ticks the gap shrinks to 1.5 to 6). Mixing the two with weights learned on July to September did not
   beat the market alone in October to December.
+- When the two disagree, the market's number has been the better one since July. Said by the projection, said by the market,
+  came true, on the side the market favors more: 10+ points apart with 6 to 1 minutes left 36.8, 54.6 and 55.1 % (6,067
+  calls), with 14 to 7 left 27.0, 40.4 and 35.1 % (4,956); 5 to 10 points apart 45.3, 52.2, 51.0 and 32.6, 39.4, 37.4.
+  Before July the truth lay closer to the projection with 14 to 7 minutes left (34.4, 46.6, 38.7) and closer to the market
+  later (42.6, 58.3, 54.2). Many of these gaps come from the exchange proxy, most of all on quiet weekends (last minute
+  behind the market by 34 on Saturdays, 4 on weekdays). On the index itself they are rarer, 1 % of 15m and 6 % of 5m calls
+  on Saturday 2026-12-26, and the market was closer there too. Recent moves, futures and other exchanges explain 7 to 17 %
+  of the market's disagreement, so no input here closes it.
 - Direction inputs move the chance by about 1 point on average in October to December, and by more than 5 points in at most
   1 % of calls. In April to June, when the lean was strongest, it was 2.5 points on average at the open of 15m and 1h windows.
   Most of the improvement over btc-window's formula comes from the range part.

@@ -87,6 +87,9 @@ assert.deepEqual(fitKind(data, 'base', T).names, []);
     near(Object.values(r.parts).reduce((a, x) => a + x, 0), r.p - r.p0, 1e-9, id + ' parts sum to the shift');
     assert.ok(r.lo < r.mid && r.mid < r.hi);
   }
+  { const sat = c => new Date((c.start + c.el * 60 - 5 * 3600) * 1000).getUTCDay() === 6; assert.ok(F.cases.some(sat) && !F.cases.every(sat), 'the fixture covers weekday and weekend'); }
+  // the same prices mean smaller moves ahead on a Saturday than on a Wednesday
+  { const s = day => { const t = Date.UTC(2026, 11, day, 17, 0) / 1000, S = readState({ t, px: x => (x <= t ? 50000 : null), avg: () => 50000, rv: () => 4e-7, activity: () => 0, alt: () => [] }); return project(S, { start: t - 300, end: t + 600, strike: 50000 }, F.trust); }, a = s(19), b = s(16); assert.ok(MODEL.week.length === 168 && MODEL.week[132] < 0.4 && MODEL.week[60] > 0.9 && a.nu < b.nu, 'weekly level and weekend shape'); }
   console.log(`projection: ${F.cases.length} cases match the tested model, largest difference ${(worst * 100).toFixed(3)} points`);
   near(tCdf(0, 4.5), 0.5, 1e-12, 't'); near(tCdf(2.015, 5), 0.95, 1e-4, 't'); near(tCdf(-1.533, 4), 0.1, 1e-4, 't'); near(tInv(0.9, 4), 1.533, 1e-3, 't inverse');
   assert.equal(etOffset(Date.UTC(2026, 11, 26, 3, 0) / 1000), -300); assert.equal(etOffset(Date.UTC(2026, 6, 4, 3, 0) / 1000), -240);
